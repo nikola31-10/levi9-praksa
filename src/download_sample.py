@@ -65,7 +65,7 @@ def download_sample(s3, dataset: str, n: int, out_dir: Path) -> list[Path]:
 
     saved = []
     for key in keys[:n]:
-        relative = key[len(prefix):]  # "<DD-MM-YYYY>/<firehose-file>"
+        relative = key[len(prefix) :]  # "<DD-MM-YYYY>/<firehose-file>"
         target = out_dir / dataset / f"{relative}.csv"
         target.parent.mkdir(parents=True, exist_ok=True)
         s3.download_file(BUCKET, key, str(target))
