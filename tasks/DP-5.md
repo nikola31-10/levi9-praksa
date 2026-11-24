@@ -75,10 +75,10 @@ svaki dan.
 
 ## Kriterijumi prihvatanja
 
-- [ ] CDK stack sadrži novu Lambdu sa pristupom samo tajni `tourist_estimate_token` i upisom u `bronze/tourist/*`.
-- [ ] Lambda za zadati datum poziva API sa `Authorization: Bearer <token>` i snima odgovor kao `bronze/tourist/<datum>.json`.
-- [ ] Token se čita iz Secrets Manager-a u runtime-u; nije u kodu, env varijablama, šablonu ni logovima.
-- [ ] Neuspeli poziv se ponavlja još 2–3 puta pre prijave greške.
-- [ ] Backfill je pokrenut za svih 48 jedinstvenih datuma iz `pollution` podataka i u `bronze/tourist/` postoji 48 fajlova.
-- [ ] Testovi (`moto` + mockovan API) pokrivaju uspeh i grešku, broj pokušaja i odsustvo tokena u logovima; `ruff check`, `ruff format --check` i `pytest` prolaze.
+- [x] CDK stack sadrži novu Lambdu sa pristupom samo tajni `tourist_estimate_token` i upisom u `bronze/tourist/*`.
+- [x] Lambda za zadati datum poziva API sa `Authorization: Bearer <token>` i snima odgovor kao `bronze/tourist/<datum>.json`.
+- [x] Token se čita iz Secrets Manager-a u runtime-u; nije u kodu, env varijablama, šablonu ni logovima.
+- [x] Neuspeli poziv se ponavlja još 2–3 puta pre prijave greške.
+- [x] Backfill je pokrenut za svih 48 jedinstvenih datuma iz `pollution` podataka i u `bronze/tourist/` postoji 48 fajlova.
+- [x] Testovi (`moto` + mockovan API) pokrivaju uspeh i grešku, broj pokušaja i odsustvo tokena u logovima; `ruff check`, `ruff format --check` i `pytest` prolaze.
 - [ ] Commit poruke u formatu `DP-5: ...`, PR otvoren ka `develop`.

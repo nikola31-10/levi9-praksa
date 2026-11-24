@@ -53,6 +53,9 @@ nekoliko graničnih slučajeva.
 
 - Greške: `400 {"message": "Parameter 'date' is required, format YYYY-MM-DD"}` za pogrešan/prazan
   datum; `503 {"message": "Service temporarily unavailable, try again"}` nasumično (vidi §4).
+- **U data lake-u (DP-5):** sirovi odgovor (svih 5 gradova, bajtovi bez izmene) za svaki od 48 dana
+  je u `bronze/tourist/YYYY-MM-DD.json` (Lambda `BronzeTouristFunction`, backfill
+  `src/backfill_tourist.py`). Lviv u bronze: 18 412 – 43 348, prosek 27 109 (isto kao gore).
 
 ---
 
@@ -173,7 +176,8 @@ za april–maj u Lavovu.
 ### Tourist estimation API
 
 10. **Nasumični `503`** (~15 % poziva: 8 od 48 tokom profilisanja) → obavezan retry sa
-    backoff-om (implementirano u `src/download_sample.py`).
+    backoff-om (implementirano u `src/download_sample.py` i u `src/bronze_tourist/handler.py`:
+    4 pokušaja, 1/2/4 s; tokom DP-5 backfill-a 5 puta `503`, svi pokriveni retry-jem).
 11. **Nema validacije opsega datuma:** API vraća procene i za `2021-01-01` i za `2030-01-01`
     → podaci su sintetički/modelovani; ne može se osloniti na API da prijavi „nema podataka“.
 12. **Pogrešan format datuma** (`01-04-2022`, prazan string) → `400`. Pažnja: S3 folderi su
