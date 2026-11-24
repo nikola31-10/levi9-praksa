@@ -20,6 +20,7 @@ Configuration comes from environment variables (set by the CDK stack):
 import json
 import logging
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,9 +31,13 @@ from botocore.exceptions import ClientError
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+# At DEBUG, botocore.parsers logs raw response bodies, i.e. the GetSecretValue SecretString.
+# Pin botocore to INFO so raising the Lambda/root log level can never leak the token.
+logging.getLogger("botocore").setLevel(logging.INFO)
 
 DATE_FORMAT = "%Y-%m-%d"
 HTTP_TIMEOUT_SECONDS = 10
+MAX_ATTEMPTS = 4  # 1 call + 3 retries
 
 
 class TouristApiError(Exception):
@@ -57,18 +62,35 @@ def get_token(secrets, secret_id: str) -> str:
     return secrets.get_secret_value(SecretId=secret_id)["SecretString"].strip()
 
 
-def fetch_estimate(date: str, token: str, *, url: str) -> bytes:
-    """GET the raw API response body for the date."""
+def fetch_estimate(date: str, token: str, *, url: str, attempts: int = MAX_ATTEMPTS) -> bytes:
+    """GET the raw API response body for the date.
+
+    The API randomly answers 503, so server errors, timeouts and network errors are retried
+    with exponential backoff (1 s, 2 s, 4 s). Client errors (4xx) are not retried.
+    Log lines and errors only carry the date, attempt and status, never the request or token.
+    """
     request = urllib.request.Request(
         f"{url}?{urllib.parse.urlencode({'date': date})}",
         headers={"Authorization": f"Bearer {token}"},
     )
-    try:
-        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
-            return response.read()
-    except urllib.error.HTTPError as err:
-        body = err.read().decode(errors="replace")
-        raise TouristApiError(f"Tourist API returned {err.code}: {body}", err.code) from None
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+                return response.read()
+        except urllib.error.HTTPError as err:
+            body = err.read().decode(errors="replace")
+            error = TouristApiError(f"Tourist API returned {err.code}: {body}", err.code)
+            if err.code < 500:
+                raise error from None
+        except (urllib.error.URLError, TimeoutError) as err:
+            error = TouristApiError(f"Tourist API request failed: {type(err).__name__}")
+
+        if attempt == attempts:
+            raise TouristApiError(f"{error} (gave up after {attempts} attempts)", error.status)
+        delay = 2 ** (attempt - 1)
+        logger.warning("%s: %s, retrying in %ss (%d/%d)", date, error, delay, attempt, attempts)
+        time.sleep(delay)
+    raise AssertionError("unreachable")
 
 
 def validate(body: bytes, date: str) -> None:
@@ -111,6 +133,7 @@ def ingest_date(
         logger.info("%s: skipped, %s already exists", date, key)
         return {"date": date, "key": key, "status": "skipped"}
 
+    logger.info("%s: fetching tourist estimate", date)
     body = fetch_estimate(date, get_token(secrets, secret_id), url=url)
     validate(body, date)
     s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json")

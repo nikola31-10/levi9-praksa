@@ -175,6 +175,113 @@ def test_client_error_is_reported_and_not_written(aws, monkeypatch):
     assert _keys(aws[0]) == []
 
 
+@pytest.fixture
+def sleeps(monkeypatch) -> list[float]:
+    """Record backoff delays instead of actually sleeping."""
+    delays = []
+    monkeypatch.setattr(tourist.time, "sleep", delays.append)
+    return delays
+
+
+def _unavailable() -> urllib.error.HTTPError:
+    return _http_error(503, "Service temporarily unavailable, try again")
+
+
+def test_retries_server_error_with_backoff_then_succeeds(aws, monkeypatch, sleeps):
+    api = _install(monkeypatch, FakeApi(_unavailable(), _unavailable(), _body()))
+
+    result = _ingest(aws)
+
+    assert result["status"] == "written"
+    assert len(api.requests) == 3
+    assert sleeps == [1, 2]
+    assert aws[0].get_object(Bucket=BUCKET, Key=KEY)["Body"].read() == _body()
+
+
+def test_gives_up_after_three_retries(aws, monkeypatch, sleeps):
+    api = _install(monkeypatch, FakeApi(*[_unavailable() for _ in range(4)]))
+
+    with pytest.raises(tourist.TouristApiError) as exc:
+        _ingest(aws)
+
+    assert exc.value.status == 503
+    assert len(api.requests) == 4  # 1 call + 3 retries
+    assert sleeps == [1, 2, 4]
+    assert _keys(aws[0]) == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [urllib.error.URLError("connection reset"), TimeoutError("timed out")],
+    ids=["network-error", "timeout"],
+)
+def test_retries_network_errors(aws, monkeypatch, sleeps, error):
+    api = _install(monkeypatch, FakeApi(error, _body()))
+
+    assert _ingest(aws)["status"] == "written"
+    assert len(api.requests) == 2
+    assert sleeps == [1]
+
+
+def test_network_error_on_every_attempt_is_reported(aws, monkeypatch, sleeps):
+    _install(monkeypatch, FakeApi(*[TimeoutError("timed out") for _ in range(4)]))
+
+    with pytest.raises(tourist.TouristApiError) as exc:
+        _ingest(aws)
+
+    assert exc.value.status is None
+    assert _keys(aws[0]) == []
+
+
+def test_client_error_is_not_retried(aws, monkeypatch, sleeps):
+    api = _install(monkeypatch, FakeApi(_http_error(400, "Parameter 'date' is required")))
+
+    with pytest.raises(tourist.TouristApiError):
+        _ingest(aws)
+
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def _exception_texts(exc: BaseException) -> str:
+    """str/repr of the exception and every exception chained to it."""
+    texts = []
+    while exc is not None:
+        texts += [str(exc), repr(exc), repr(exc.args)]
+        exc = exc.__cause__ or exc.__context__
+    return "\n".join(texts)
+
+
+@pytest.mark.parametrize(
+    "responses",
+    [
+        [_body()],
+        [_unavailable(), _body()],
+        [_unavailable() for _ in range(4)],
+        [TimeoutError("timed out") for _ in range(4)],
+        [_http_error(400, "Parameter 'date' is required")],
+        [b"not json"],
+    ],
+    ids=["success", "retry-success", "server-error", "network-error", "client-error", "bad-body"],
+)
+def test_token_is_never_logged_or_put_in_errors(
+    aws, monkeypatch, sleeps, caplog, capsys, responses
+):
+    _install(monkeypatch, FakeApi(*responses))
+    # Root at DEBUG, as if the Lambda log level were raised; botocore DEBUG would log the secret.
+    caplog.set_level("DEBUG")
+
+    try:
+        _ingest(aws)
+    except tourist.TouristApiError as err:
+        assert TOKEN not in _exception_texts(err)
+
+    assert caplog.records  # something was logged, so the check below is meaningful
+    assert TOKEN not in caplog.text
+    output = capsys.readouterr()
+    assert TOKEN not in output.out + output.err
+
+
 def test_handler_reads_config_from_environment(aws, monkeypatch):
     monkeypatch.setenv("TARGET_BUCKET", BUCKET)
     monkeypatch.setenv("BRONZE_PREFIX", BRONZE)
