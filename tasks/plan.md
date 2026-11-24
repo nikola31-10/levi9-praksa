@@ -37,11 +37,11 @@ listanje sa paginatorom i prefiks `<dataset>/<lokacija>/` sa obaveznim završnim
 
 Svaki korak: `ruff check .`, `ruff format --check .`, `pytest` zeleni → jedan commit `DP-4: ...`.
 
-### 0. Plan
+### 0. Plan — ✅ urađeno
 - Snimiti ovaj plan kao `tasks/plan.md`.
 - Commit: `DP-4: Add implementation plan`
 
-### 1. Test infrastruktura za `src/`
+### 1. Test infrastruktura za `src/` — ✅ urađeno
 - `infra/requirements-dev.txt`: dodati `moto[s3]==<aktuelna 5.x>` (tačna verzija pri instalaciji).
 - `pyproject.toml`: `testpaths = ["infra/tests", "tests"]`, `pythonpath = ["infra", "src"]`,
   isort `known-first-party = ["infra", "bronze_ingest"]`.
@@ -49,7 +49,7 @@ Svaki korak: `ruff check .`, `ruff format --check .`, `pytest` zeleni → jedan 
 - **Provera:** `pip install -r infra/requirements-dev.txt`, `pytest` prolazi kao i pre.
 - Commit: `DP-4: Add moto and pytest config for pipeline code`
 
-### 2. Lambda handler
+### 2. Lambda handler — ✅ urađeno
 - `src/bronze_ingest/__init__.py` (prazan) i `src/bronze_ingest/handler.py`:
   - `list_keys(s3, bucket, prefix) -> list[str]` — paginator `list_objects_v2` (Lviv ima >1000 fajlova).
   - `copy_to_bronze(s3, *, source_bucket, target_bucket, location, folders, bronze_prefix) -> dict`
@@ -61,7 +61,7 @@ Svaki korak: `ruff check .`, `ruff format --check .`, `pytest` zeleni → jedan 
 - **Provera:** ruff čist, `python -c "import bronze_ingest.handler"` (sa `src` na putanji) prolazi.
 - Commit: `DP-4: Add bronze ingest Lambda handler`
 
-### 3. Moto testovi za handler (`tests/test_bronze_ingest.py`)
+### 3. Moto testovi za handler (`tests/test_bronze_ingest.py`) — ✅ urađeno
 Fixture: `mock_aws`, lažni kredencijali preko `monkeypatch`, oba bucketa u `eu-north-1`. Testovi:
 - kopira fajlove obe grupe u `bronze/<folder>/<lok>/<datum>/<fajl>` sa **identičnim bajtovima**;
 - ignoriše druge lokacije (uklj. lokaciju koja počinje istim tekstom) i druge prefikse (`pollution-reduced/`);
@@ -72,7 +72,7 @@ Fixture: `mock_aws`, lažni kredencijali preko `monkeypatch`, oba bucketa u `eu-
 - **Provera:** `pytest` zelen; po potrebi ispravke handlera idu u ovaj commit samo ako ih test otkrije.
 - Commit: `DP-4: Add moto tests for bronze ingest`
 
-### 4. Lambda u CDK stack-u (TDD: prvo testovi u `test_data_lake_stack.py`)
+### 4. Lambda u CDK stack-u (TDD: prvo testovi u `test_data_lake_stack.py`) — ✅ urađeno
 - Testovi:
   - `AWS::Lambda::Function` sa `Runtime: python3.12`, handlerom i env varijablama iz konstanti;
   - IAM policy: `s3:GetObject*` samo na `arn:aws:s3:::levi9-praksa-2026-data/<folder>/<lok>/*`,
@@ -90,7 +90,7 @@ Fixture: `mock_aws`, lažni kredencijali preko `monkeypatch`, oba bucketa u `eu-
 - **Provera:** pytest + ruff zeleni, `cdk synth` (iz `infra/`) prolazi bez upozorenja; u šablonu ne postoji account ID.
 - Commit: `DP-4: Add bronze ingest Lambda to data lake stack`
 
-### 5. Deploy i provera na AWS-u (svaka AWS izmena tek uz tvoju izričitu potvrdu)
+### 5. Deploy i provera na AWS-u (svaka AWS izmena tek uz tvoju izričitu potvrdu) — ✅ urađeno (2026-11-24)
 - Read-only: `aws sts get-caller-identity`, `aws s3api get-bucket-location --bucket levi9-praksa-2026-data`.
 - `cdk diff` — stati ako menja/briše (`[-]`/`[~]`) bilo šta što nije `Nikola*`.
 - **Uz potvrdu:** `cdk deploy NikolaDataLakeStack`.
@@ -100,14 +100,19 @@ Fixture: `mock_aws`, lažni kredencijali preko `monkeypatch`, oba bucketa u `eu-
 - Drugo `aws lambda invoke` → `copied=0`, `skipped=4119`.
 - Pitati te da li stack ostaje deploy-ovan za sledeće tikete ili ide `cdk destroy` (uz potvrdu).
 - Bez commita, osim ako deploy otkrije ispravku (`DP-4: Fix ...`).
+- **Rezultat:** izvorni bucket je u `eu-north-1`; `cdk diff` je imao samo `[+]` resurse našeg stack-a.
+  Deploy je prošao (`CREATE_COMPLETE`). Prvo pokretanje: pollution `copied=2059`, weather `copied=2060`
+  (~333 s, ~55 % timeout-a); svi ključevi, ETag-ovi i veličine u `bronze/` se poklapaju sa izvorom, a uzorak
+  fajlova je bajt-identičan. Drugo pokretanje: `copied=0`, `skipped=4119` (~9 s). Ispravke nisu bile potrebne.
+  Stack ostaje deploy-ovan za sledeće tikete (bez `cdk destroy`).
 
-### 6. Dokumentacija
+### 6. Dokumentacija — ✅ urađeno
 - `CLAUDE.md`: struktura (`src/bronze_ingest/`, `tests/`), komanda za ručno pokretanje Lambde.
 - Štiklirati kriterijume u `tasks/DP-4.md` i statuse u `tasks/plan.md`.
 - **Provera:** `git grep` ne nalazi account ID, ključeve ni tokene.
 - Commit: `DP-4: Update docs after bronze ingest`
 
-### 7. Push i PR (uz tvoju potvrdu)
+### 7. Push i PR (uz tvoju potvrdu) — ⏳ sledeće
 - Pre PR-a ponovo pročitati tabelu *Common Rationalizations* iz incremental-implementation skill-a i
   proći kroz commite u odnosu na nju.
 - `git push -u origin feature/DP-4-bronze-pollution-weather`, `gh pr create --base develop`

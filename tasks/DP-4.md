@@ -28,9 +28,9 @@ u bronze sloj. Sadržaj fajlova se ne menja.
 > `skills/incremental-implementation/SKILL.md`.
 
 ## Kriterijumi prihvatanja
-- [ ] CDK stack sadrži Lambda funkciju sa read pristupom izvornom bucketu i write pristupom data lake bucketu.
-- [ ] Lambda kopira fajlove grada iz `pollution/` i `weather/` u `bronze/pollution/` i `bronze/weather/` bez izmene sadržaja.
-- [ ] Fajlovi koji već postoje u bronze se preskaču.
-- [ ] Ime grada i folderi se prosleđuju kroz environment varijable.
-- [ ] Testovi sa `moto` pokrivaju kopiranje i preskakanje; `ruff check`, `ruff format --check` i `pytest` prolaze.
+- [x] CDK stack sadrži Lambda funkciju sa read pristupom izvornom bucketu i write pristupom data lake bucketu.
+- [x] Lambda kopira fajlove grada iz `pollution/` i `weather/` u `bronze/pollution/` i `bronze/weather/` bez izmene sadržaja.
+- [x] Fajlovi koji već postoje u bronze se preskaču.
+- [x] Ime grada i folderi se prosleđuju kroz environment varijable.
+- [x] Testovi sa `moto` pokrivaju kopiranje i preskakanje; `ruff check`, `ruff format --check` i `pytest` prolaze.
 - [ ] Commit poruke u formatu `DP-4: ...`, PR otvoren ka `develop`.
