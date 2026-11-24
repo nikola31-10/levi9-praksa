@@ -11,6 +11,8 @@ from infra.data_lake_stack import (
     SOURCE_BUCKET_NAME,
     SOURCE_FOLDERS,
     STACK_NAME,
+    TOURIST_API_URL,
+    TOURIST_SECRET_NAME,
     DataLakeStack,
 )
 
@@ -123,7 +125,7 @@ def test_stack_name_is_unique_to_owner():
 
 def test_log_groups_are_deleted_with_stack(template):
     log_groups = template.find_resources("AWS::Logs::LogGroup")
-    assert len(log_groups) == 2  # BucketDeployment + bronze ingest
+    assert len(log_groups) == 3  # BucketDeployment + bronze ingest + bronze tourist
     for log_group_id, log_group in log_groups.items():
         assert log_group["DeletionPolicy"] == "Delete"
         # Each Lambda must write to its own stack-owned group, not an implicit orphaned one.
@@ -137,25 +139,32 @@ def test_log_groups_are_deleted_with_stack(template):
 # --- Bronze ingest Lambda ---
 
 
-def _ingest_function(template: assertions.Template) -> dict:
-    functions = template.find_resources(
-        "AWS::Lambda::Function", {"Properties": {"Handler": "handler.handler"}}
-    )
-    assert len(functions) == 1, f"expected one ingest function, found {list(functions)}"
-    return next(iter(functions.values()))
+def _exported_function(template: assertions.Template, output: str) -> dict:
+    """The Lambda function whose name is exported under the given stack output."""
+    [exported] = template.find_outputs(output).values()
+    function_id = exported["Value"]["Ref"]
+    return template.find_resources("AWS::Lambda::Function")[function_id]
 
 
-def _ingest_statements(template: assertions.Template) -> list[dict]:
-    role_id = _ingest_function(template)["Properties"]["Role"]["Fn::GetAtt"][0]
+def _role_statements(template: assertions.Template, function: dict) -> list[dict]:
+    role_id = function["Properties"]["Role"]["Fn::GetAtt"][0]
     policies = template.find_resources(
         "AWS::IAM::Policy", {"Properties": {"Roles": [{"Ref": role_id}]}}
     )
-    assert policies, "ingest role has no inline policy"
+    assert policies, "function role has no inline policy"
     return [
         statement
         for policy in policies.values()
         for statement in policy["Properties"]["PolicyDocument"]["Statement"]
     ]
+
+
+def _ingest_function(template: assertions.Template) -> dict:
+    return _exported_function(template, "BronzeIngestFunctionName")
+
+
+def _ingest_statements(template: assertions.Template) -> list[dict]:
+    return _role_statements(template, _ingest_function(template))
 
 
 def _as_list(value) -> list:
@@ -239,3 +248,125 @@ def test_ingest_can_never_delete_objects(template):
 def test_ingest_function_name_is_exported(template):
     outputs = template.find_outputs("BronzeIngestFunctionName")
     assert len(outputs) == 1
+
+
+def test_ingest_cannot_read_tourist_token(template):
+    actions = {a for s in _ingest_statements(template) for a in _as_list(s["Action"])}
+    assert not [a for a in actions if a.startswith("secretsmanager:")]
+
+
+# --- Bronze tourist Lambda ---
+
+TOURIST_OBJECTS = f'/{BRONZE_PREFIX}/tourist/*"]]}}'
+
+
+def _tourist_function(template: assertions.Template) -> dict:
+    return _exported_function(template, "BronzeTouristFunctionName")
+
+
+def _tourist_statements(template: assertions.Template) -> list[dict]:
+    return _role_statements(template, _tourist_function(template))
+
+
+def _tourist_actions(template: assertions.Template) -> set[str]:
+    return {a for s in _tourist_statements(template) for a in _as_list(s["Action"])}
+
+
+def test_tourist_config_constants():
+    assert (
+        TOURIST_API_URL == "https://c4frojrhvq24ycydp5s2xxiytq0qjzop.lambda-url.eu-north-1.on.aws/"
+    )
+    assert TOURIST_SECRET_NAME == "tourist_estimate_token"
+
+
+def test_tourist_function_is_separate_from_ingest(template):
+    assert _tourist_function(template) != _ingest_function(template)
+    template.resource_count_is("AWS::Lambda::Function", 4)  # + auto-delete + BucketDeployment
+
+
+def test_tourist_function_runtime_and_limits(template):
+    props = _tourist_function(template)["Properties"]
+    assert props["Runtime"] == "python3.12"
+    assert props["Handler"] == "handler.handler"
+    # Worst case: 4 attempts x 10 s HTTP timeout + 7 s backoff = 47 s.
+    assert props["Timeout"] == 90
+    assert props["MemorySize"] == 128
+
+
+def test_tourist_function_gets_config_but_never_the_token(template):
+    variables = _tourist_function(template)["Properties"]["Environment"]["Variables"]
+    # Only the secret's name is passed; the token itself is read at runtime.
+    assert variables == {
+        "TARGET_BUCKET": {"Ref": _template_bucket_id(template)},
+        "BRONZE_PREFIX": BRONZE_PREFIX,
+        "TOURIST_API_URL": TOURIST_API_URL,
+        "TOURIST_SECRET_NAME": TOURIST_SECRET_NAME,
+    }
+
+
+def test_template_never_resolves_the_secret_value(template):
+    # A dynamic reference would put the token into the deployed configuration.
+    assert "{{resolve:secretsmanager" not in json.dumps(template.to_json())
+
+
+def test_tourist_function_has_short_lived_log_group(template):
+    log_group_ref = _tourist_function(template)["Properties"]["LoggingConfig"]["LogGroup"]["Ref"]
+    log_group = template.find_resources("AWS::Logs::LogGroup")[log_group_ref]
+    assert log_group["Properties"]["RetentionInDays"] == 7
+
+
+def test_tourist_reads_only_the_token_secret(template):
+    secret_statements = [
+        s
+        for s in _tourist_statements(template)
+        if any(a.startswith("secretsmanager:") for a in _as_list(s["Action"]))
+    ]
+    assert secret_statements
+    actions = {a for s in secret_statements for a in _as_list(s["Action"])}
+    assert "secretsmanager:GetSecretValue" in actions
+    assert actions <= {"secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"}
+    for statement in secret_statements:
+        for resource in _resources(statement):
+            # Secrets Manager appends a 6-character suffix to the secret's ARN.
+            assert f':secret:{TOURIST_SECRET_NAME}-??????"' in resource
+
+
+def test_tourist_uses_only_s3_and_the_secret(template):
+    services = {a.split(":")[0] for a in _tourist_actions(template)}
+    assert services == {"s3", "secretsmanager"}
+
+
+def test_tourist_writes_only_tourist_prefix(template):
+    put_statements = [
+        s for s in _tourist_statements(template) if "s3:PutObject" in _as_list(s["Action"])
+    ]
+    assert put_statements
+    for statement in put_statements:
+        for resource in _resources(statement):
+            assert _template_bucket_id(template) in resource
+            assert resource.endswith(TOURIST_OBJECTS)
+
+
+def test_tourist_object_access_is_limited_to_tourist_prefix(template):
+    bucket_id = _template_bucket_id(template)
+    s3_resources = [
+        r
+        for s in _tourist_statements(template)
+        if any(a.startswith("s3:") for a in _as_list(s["Action"]))
+        for r in _resources(s)
+    ]
+    assert s3_resources
+    for resource in s3_resources:
+        assert bucket_id in resource  # never the source bucket
+        assert SOURCE_BUCKET_NAME not in resource
+    object_resources = [r for r in s3_resources if r.endswith('/*"]]}')]
+    assert object_resources
+    assert all(r.endswith(TOURIST_OBJECTS) for r in object_resources)
+
+
+def test_tourist_can_never_delete_objects(template):
+    assert not [a for a in _tourist_actions(template) if a.startswith("s3:Delete")]
+
+
+def test_tourist_function_name_is_exported(template):
+    assert len(template.find_outputs("BronzeTouristFunctionName")) == 1

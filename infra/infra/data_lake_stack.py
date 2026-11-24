@@ -5,6 +5,7 @@ from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3_deployment as s3deploy
+from aws_cdk import aws_secretsmanager as secretsmanager
 from constructs import Construct
 
 # The AWS account is shared with other interns, so the stack name must be unique.
@@ -17,7 +18,13 @@ CITY_LOCATION = "1979 - Zelena 27, Lviv, Ukraine"
 SOURCE_FOLDERS = ("pollution", "weather")
 BRONZE_PREFIX = "bronze"
 
-BRONZE_INGEST_CODE = Path(__file__).resolve().parents[2] / "src" / "bronze_ingest"
+# Tourist estimation API; the bearer token lives in Secrets Manager (same region as the stack).
+TOURIST_API_URL = "https://c4frojrhvq24ycydp5s2xxiytq0qjzop.lambda-url.eu-north-1.on.aws/"
+TOURIST_SECRET_NAME = "tourist_estimate_token"
+
+SRC_DIR = Path(__file__).resolve().parents[2] / "src"
+BRONZE_INGEST_CODE = SRC_DIR / "bronze_ingest"
+BRONZE_TOURIST_CODE = SRC_DIR / "bronze_tourist"
 
 
 class DataLakeStack(Stack):
@@ -60,6 +67,7 @@ class DataLakeStack(Stack):
         CfnOutput(self, "DataLakeBucketName", value=bucket.bucket_name)
 
         self._add_bronze_ingest(bucket)
+        self._add_bronze_tourist(bucket)
 
     def _add_bronze_ingest(self, bucket: s3.Bucket) -> None:
         """Lambda that copies the city's raw files from the source bucket into bronze/."""
@@ -96,3 +104,42 @@ class DataLakeStack(Stack):
         bucket.grant_put(ingest, f"{BRONZE_PREFIX}/*")
 
         CfnOutput(self, "BronzeIngestFunctionName", value=ingest.function_name)
+
+    def _add_bronze_tourist(self, bucket: s3.Bucket) -> None:
+        """Lambda that stores the Tourist API response for a date as bronze/tourist/<date>.json."""
+        tourist_logs = logs.LogGroup(
+            self,
+            "BronzeTouristLogs",
+            retention=logs.RetentionDays.ONE_WEEK,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+        tourist = lambda_.Function(
+            self,
+            "BronzeTouristFunction",
+            runtime=lambda_.Runtime.PYTHON_3_12,
+            handler="handler.handler",
+            code=lambda_.Code.from_asset(str(BRONZE_TOURIST_CODE)),
+            # Worst case: 4 attempts x 10 s HTTP timeout + 7 s backoff = 47 s.
+            timeout=Duration.seconds(90),
+            memory_size=128,
+            # Only the secret's name; the token is read from Secrets Manager at runtime.
+            environment={
+                "TARGET_BUCKET": bucket.bucket_name,
+                "BRONZE_PREFIX": BRONZE_PREFIX,
+                "TOURIST_API_URL": TOURIST_API_URL,
+                "TOURIST_SECRET_NAME": TOURIST_SECRET_NAME,
+            },
+            log_group=tourist_logs,
+        )
+
+        # Least privilege: read only the token secret, read/write only bronze/tourist/.
+        # Read serves the "already exists" check (List* makes a missing key 404 instead of 403).
+        token = secretsmanager.Secret.from_secret_name_v2(
+            self, "TouristTokenSecret", TOURIST_SECRET_NAME
+        )
+        token.grant_read(tourist)
+        tourist_objects = f"{BRONZE_PREFIX}/tourist/*"
+        bucket.grant_read(tourist, tourist_objects)
+        bucket.grant_put(tourist, tourist_objects)
+
+        CfnOutput(self, "BronzeTouristFunctionName", value=tourist.function_name)
