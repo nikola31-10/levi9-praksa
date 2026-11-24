@@ -1,0 +1,131 @@
+"""Fetch the Tourist estimation API response for one date and store it in the bronze layer.
+
+Event:          {"date": "YYYY-MM-DD", "overwrite": false}
+Bronze layout:  s3://<TARGET_BUCKET>/<BRONZE_PREFIX>/tourist/<YYYY-MM-DD>.json
+
+The response body is stored unchanged (all cities) after a sanity check that it is the JSON answer
+for the requested date. A file that already exists is skipped unless "overwrite" is true, so
+repeated runs (e.g. a backfill) are safe.
+
+The API bearer token is read from Secrets Manager at runtime. It is never logged, never put into an
+exception message and never stored in an environment variable.
+
+Configuration comes from environment variables (set by the CDK stack):
+    TARGET_BUCKET        data lake bucket
+    BRONZE_PREFIX        bronze layer prefix, e.g. "bronze"
+    TOURIST_API_URL      Tourist estimation API endpoint
+    TOURIST_SECRET_NAME  Secrets Manager secret holding the token (the name is not a secret)
+"""
+
+import json
+import logging
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime
+
+import boto3
+from botocore.exceptions import ClientError
+
+logger = logging.getLogger()
+logger.setLevel(logging.INFO)
+
+DATE_FORMAT = "%Y-%m-%d"
+HTTP_TIMEOUT_SECONDS = 10
+
+
+class TouristApiError(Exception):
+    """The API call failed or returned an unexpected response (never contains the token)."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def parse_date(value) -> str:
+    """Return the date if it is a valid YYYY-MM-DD string, otherwise raise ValueError."""
+    if not isinstance(value, str):
+        raise ValueError(f"date must be a YYYY-MM-DD string, got {type(value).__name__}")
+    # strptime alone also accepts "2022-4-1", so require the canonical form.
+    if datetime.strptime(value, DATE_FORMAT).strftime(DATE_FORMAT) != value:
+        raise ValueError(f"date must be in YYYY-MM-DD format, got {value!r}")
+    return value
+
+
+def get_token(secrets, secret_id: str) -> str:
+    return secrets.get_secret_value(SecretId=secret_id)["SecretString"].strip()
+
+
+def fetch_estimate(date: str, token: str, *, url: str) -> bytes:
+    """GET the raw API response body for the date."""
+    request = urllib.request.Request(
+        f"{url}?{urllib.parse.urlencode({'date': date})}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+            return response.read()
+    except urllib.error.HTTPError as err:
+        body = err.read().decode(errors="replace")
+        raise TouristApiError(f"Tourist API returned {err.code}: {body}", err.code) from None
+
+
+def validate(body: bytes, date: str) -> None:
+    """Check that the body is the API's JSON answer for the requested date."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        raise TouristApiError("Tourist API response is not valid JSON") from None
+    if not isinstance(data, dict) or data.get("for_date") != date:
+        raise TouristApiError(f"Tourist API response is not for date {date}")
+    if not isinstance(data.get("info"), list):
+        raise TouristApiError("Tourist API response has no 'info' list")
+
+
+def _exists(s3, bucket: str, key: str) -> bool:
+    try:
+        s3.head_object(Bucket=bucket, Key=key)
+    except ClientError as err:
+        if err.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+            return False
+        raise
+    return True
+
+
+def ingest_date(
+    s3,
+    secrets,
+    *,
+    date,
+    bucket: str,
+    bronze_prefix: str,
+    url: str,
+    secret_id: str,
+    overwrite: bool = False,
+) -> dict[str, str]:
+    """Store the API response for the date in bronze; return the date, key and status."""
+    date = parse_date(date)
+    key = f"{bronze_prefix}/tourist/{date}.json"
+    if not overwrite and _exists(s3, bucket, key):
+        logger.info("%s: skipped, %s already exists", date, key)
+        return {"date": date, "key": key, "status": "skipped"}
+
+    body = fetch_estimate(date, get_token(secrets, secret_id), url=url)
+    validate(body, date)
+    s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json")
+    logger.info("%s: written to %s", date, key)
+    return {"date": date, "key": key, "status": "written"}
+
+
+def handler(event, context):
+    return ingest_date(
+        boto3.client("s3"),
+        boto3.client("secretsmanager"),
+        date=event.get("date"),
+        bucket=os.environ["TARGET_BUCKET"],
+        bronze_prefix=os.environ["BRONZE_PREFIX"],
+        url=os.environ["TOURIST_API_URL"],
+        secret_id=os.environ["TOURIST_SECRET_NAME"],
+        overwrite=event.get("overwrite") is True,
+    )

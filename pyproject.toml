@@ -7,7 +7,7 @@ extend-exclude = ["cdk.out"]
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["infra", "bronze_ingest"]
+known-first-party = ["infra", "bronze_ingest", "bronze_tourist", "backfill_tourist"]
 
 [tool.pytest.ini_options]
 testpaths = ["infra/tests", "tests"]
