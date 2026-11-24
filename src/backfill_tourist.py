@@ -21,6 +21,7 @@ from datetime import datetime
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
 STACK_NAME = "NikolaDataLakeStack"
 LOCATION = "1979 - Zelena 27, Lviv, Ukraine"
@@ -54,17 +55,22 @@ def pollution_dates(
 
 
 def invoke_date(lambda_client, function_name: str, date: str) -> tuple[str, str]:
-    """Invoke the Lambda for one date; return (status, detail)."""
-    response = lambda_client.invoke(
-        FunctionName=function_name,
-        InvocationType="RequestResponse",
-        Payload=json.dumps({"date": date}),
-    )
-    payload = json.loads(response["Payload"].read() or b"null")
+    """Invoke the Lambda for one date; return (status, detail). Never raises for one bad date."""
+    try:
+        response = lambda_client.invoke(
+            FunctionName=function_name,
+            InvocationType="RequestResponse",
+            Payload=json.dumps({"date": date}),
+        )
+        payload = json.loads(response["Payload"].read() or b"null")
+    except (BotoCoreError, ClientError, ValueError) as err:  # throttling, timeout, bad JSON
+        return "failed", f"{type(err).__name__}: {err}"
     if response.get("FunctionError"):
         message = payload.get("errorMessage") if isinstance(payload, dict) else payload
         return "failed", f"{response['FunctionError']}: {message}"
-    return payload["status"], payload["key"]
+    if not isinstance(payload, dict) or payload.get("status") not in ("written", "skipped"):
+        return "failed", f"unexpected Lambda response: {payload!r}"
+    return payload["status"], payload.get("key", "")
 
 
 def run(argv, *, cfn, s3, lambda_client) -> int:

@@ -4,6 +4,7 @@ from datetime import date, timedelta
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError, ReadTimeoutError
 from moto import mock_aws
 
 import backfill_tourist as backfill
@@ -205,3 +206,51 @@ def test_lambda_client_waits_longer_than_the_function_timeout():
     # Tourist Lambda timeout is 90 s; botocore's default 60 s read timeout would cut it off.
     assert backfill.LAMBDA_CLIENT_CONFIG.read_timeout > 90
     assert backfill.LAMBDA_CLIENT_CONFIG.retries == {"total_max_attempts": 1}
+
+
+class RaisingLambda(FakeLambda):
+    """invoke() itself raises for some dates (throttling, client timeout, ...)."""
+
+    def __init__(self, raises: dict[str, Exception]):
+        super().__init__()
+        self.raises = raises
+
+    def invoke(self, **kwargs):
+        day = json.loads(kwargs["Payload"])["date"]
+        if day in self.raises:
+            self.calls.append(kwargs)
+            raise self.raises[day]
+        return super().invoke(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ClientError(
+            {"Error": {"Code": "TooManyRequestsException", "Message": "Rate exceeded"}}, "Invoke"
+        ),
+        ReadTimeoutError(endpoint_url="https://lambda.eu-north-1.amazonaws.com"),
+    ],
+    ids=["throttled", "read-timeout"],
+)
+def test_invoke_exception_is_reported_and_others_continue(s3, capsys, error):
+    for day in ("01-04-2022", "02-04-2022", "03-04-2022"):
+        _put(s3, "pollution", day)
+    lam = RaisingLambda({"2022-04-02": error})
+
+    assert _run(s3, ["--run"], lam=lam) == 1
+
+    assert len(lam.calls) == 3
+    out = capsys.readouterr().out
+    assert "written=2 skipped=0 failed=1" in out
+    assert "2022-04-02  failed" in out and type(error).__name__ in out
+
+
+def test_unexpected_payload_is_reported_as_failed(s3, capsys):
+    _put(s3, "pollution", "01-04-2022")
+    lam = FakeLambda()
+    lam.invoke = lambda **kwargs: {"StatusCode": 200, "Payload": _stream({"unexpected": True})}
+
+    assert _run(s3, ["--run"], lam=lam) == 1
+
+    assert "written=0 skipped=0 failed=1" in capsys.readouterr().out
