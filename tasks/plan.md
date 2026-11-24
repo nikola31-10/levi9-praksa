@@ -88,7 +88,7 @@ Svaki korak se završava zelenim proverama i jednim commitom `DP-3: ...` (na eng
 - **Provera:** sve komande iz `CLAUDE.md` rade onako kako su napisane, a `git grep` ne nalazi account ID, ključeve ni tokene.
 - Commit: `DP-3: Update docs after infra setup`
 
-### 6. Push i PR (uz potvrdu korisnika) — ⏳ sledeće
+### 6. Push i PR (uz potvrdu korisnika) — ✅ urađeno (PR #2, merge-ovan u `develop`)
 - `git push -u origin feature/DP-3-infra`, pa `gh pr create --base develop` sa opisom i rezultatima provera.
 - **Provera:** PR je otvoren ka `develop`, a ne ka `main`.
 

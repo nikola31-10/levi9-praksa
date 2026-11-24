@@ -77,4 +77,4 @@ Nakon `cdk destroy` proveriti da bucket i stack više ne postoje.
 - [x] S3 bucket je enkriptovan, javni pristup blokiran, SSL obavezan, prefiksi `bronze/`, `silver/`, `gold/` postoje.
 - [x] `cdk deploy` i `cdk destroy` uspešno izvršeni.
 - [x] Nijedna tajna ni account ID nisu commitovani.
-- [ ] Commit poruke u formatu `DP-3: ...`, PR otvoren ka `develop`.
+- [x] Commit poruke u formatu `DP-3: ...`, PR otvoren ka `develop`.
