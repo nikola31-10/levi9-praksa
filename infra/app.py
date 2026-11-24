@@ -10,7 +10,8 @@ REGION = "eu-north-1"
 app = cdk.App()
 DataLakeStack(
     app,
-    "DataLakeStack",
+    # The AWS account is shared with other interns, so the stack name must be unique.
+    "NikolaDataLakeStack",
     # Account comes from the active AWS profile; never hardcode it.
     env=cdk.Environment(account=os.getenv("CDK_DEFAULT_ACCOUNT"), region=REGION),
 )
