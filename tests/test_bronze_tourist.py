@@ -1,3 +1,4 @@
+import http.client
 import http.server
 import io
 import json
@@ -214,8 +215,15 @@ def test_gives_up_after_three_retries(aws, monkeypatch, sleeps):
 
 @pytest.mark.parametrize(
     "error",
-    [urllib.error.URLError("connection reset"), TimeoutError("timed out")],
-    ids=["network-error", "timeout"],
+    [
+        urllib.error.URLError("connection reset"),
+        TimeoutError("timed out"),
+        # urllib only wraps errors of the request in URLError; these come from the response.
+        http.client.RemoteDisconnected("Remote end closed connection without response"),
+        ConnectionResetError("connection reset by peer"),
+        http.client.IncompleteRead(b"{", 100),
+    ],
+    ids=["network-error", "timeout", "remote-disconnected", "connection-reset", "incomplete-read"],
 )
 def test_retries_network_errors(aws, monkeypatch, sleeps, error):
     api = _install(monkeypatch, FakeApi(error, _body()))
@@ -408,3 +416,34 @@ def test_token_echoed_by_api_is_redacted(aws, monkeypatch, caplog):
     assert TOKEN not in str(exc.value)
     assert "***" in str(exc.value)
     assert TOKEN not in caplog.text
+
+
+class _DropConnection(http.server.BaseHTTPRequestHandler):
+    """Closes the connection without any response on the first request, then answers 200."""
+
+    calls = 0
+
+    def do_GET(self):
+        type(self).calls += 1
+        if type(self).calls == 1:
+            self.close_connection = True
+            return  # no status line -> http.client.RemoteDisconnected on the client
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(_body())
+
+    def log_message(self, *args):
+        pass
+
+
+def test_dropped_connection_is_retried_against_real_socket(sleeps):
+    handler_cls = type("Drop", (_DropConnection,), {"calls": 0})
+    server = _serve(handler_cls)
+    try:
+        body = tourist.fetch_estimate(DATE, TOKEN, url=f"http://127.0.0.1:{server.server_port}/")
+    finally:
+        server.shutdown()
+
+    assert body == _body()
+    assert handler_cls.calls == 2
+    assert sleeps == [1]

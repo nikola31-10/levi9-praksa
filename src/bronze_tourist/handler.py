@@ -17,6 +17,7 @@ Configuration comes from environment variables (set by the CDK stack):
     TOURIST_SECRET_NAME  Secrets Manager secret holding the token (the name is not a secret)
 """
 
+import http.client
 import json
 import logging
 import os
@@ -114,7 +115,10 @@ def fetch_estimate(date: str, token: str, *, url: str, attempts: int = MAX_ATTEM
             error = TouristApiError(f"Tourist API returned {err.code}: {message}", err.code)
             if err.code < 500:
                 raise error from None
-        except (urllib.error.URLError, TimeoutError) as err:
+        # URLError only covers sending the request; a dropped connection while reading the
+        # response surfaces as a bare OSError (e.g. RemoteDisconnected) or HTTPException
+        # (e.g. IncompleteRead). TimeoutError is an OSError too.
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as err:
             error = TouristApiError(f"Tourist API request failed: {type(err).__name__}")
 
         if attempt == attempts:
