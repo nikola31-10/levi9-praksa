@@ -112,7 +112,7 @@ Fixture: `mock_aws`, lažni kredencijali preko `monkeypatch`, oba bucketa u `eu-
 - **Provera:** `git grep` ne nalazi account ID, ključeve ni tokene.
 - Commit: `DP-4: Update docs after bronze ingest`
 
-### 7. Push i PR (uz tvoju potvrdu) — ⏳ sledeće
+### 7. Push i PR (uz tvoju potvrdu) — ✅ urađeno (PR #3 spojen u `develop`)
 - Pre PR-a ponovo pročitati tabelu *Common Rationalizations* iz incremental-implementation skill-a i
   proći kroz commite u odnosu na nju.
 - `git push -u origin feature/DP-4-bronze-pollution-weather`, `gh pr create --base develop`
