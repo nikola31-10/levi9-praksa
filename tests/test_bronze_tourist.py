@@ -8,6 +8,7 @@ import urllib.parse
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from bronze_tourist import handler as tourist
@@ -447,3 +448,65 @@ def test_dropped_connection_is_retried_against_real_socket(sleeps):
     assert body == _body()
     assert handler_cls.calls == 2
     assert sleeps == [1]
+
+
+# --- Event validation and skip check ---
+
+
+def _set_env(monkeypatch) -> None:
+    monkeypatch.setenv("TARGET_BUCKET", BUCKET)
+    monkeypatch.setenv("BRONZE_PREFIX", BRONZE)
+    monkeypatch.setenv("TOURIST_API_URL", URL)
+    monkeypatch.setenv("TOURIST_SECRET_NAME", SECRET_ID)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [DATE, [DATE], None, {"date": DATE, "overwrite": "false"}, {"date": DATE, "overwrite": 1}],
+    ids=["bare-string", "list", "none", "overwrite-string", "overwrite-int"],
+)
+def test_malformed_event_fails_before_calling_api(aws, monkeypatch, event):
+    _set_env(monkeypatch)
+    api = _install(monkeypatch, FakeApi(_body()))
+
+    with pytest.raises(ValueError):
+        tourist.handler(event, None)
+
+    assert api.requests == []
+    assert _keys(aws[0]) == []
+
+
+def test_handler_overwrite_true_replaces_existing_file(aws, monkeypatch):
+    _set_env(monkeypatch)
+    aws[0].put_object(Bucket=BUCKET, Key=KEY, Body=b"old")
+    _install(monkeypatch, FakeApi(_body()))
+
+    assert tourist.handler({"date": DATE, "overwrite": True}, None)["status"] == "written"
+    assert aws[0].get_object(Bucket=BUCKET, Key=KEY)["Body"].read() == _body()
+
+
+class _ForbiddenHeadS3:
+    """S3 client whose existence check is denied (e.g. missing s3:ListBucket -> 403)."""
+
+    def head_object(self, **kwargs):
+        raise ClientError({"Error": {"Code": "403", "Message": "Forbidden"}}, "HeadObject")
+
+    def put_object(self, **kwargs):  # pragma: no cover - must never be reached
+        raise AssertionError("must not write when the existence check failed")
+
+
+def test_denied_existence_check_is_an_error_not_a_missing_file(aws, monkeypatch):
+    api = _install(monkeypatch, FakeApi(_body()))
+
+    with pytest.raises(ClientError):
+        tourist.ingest_date(
+            _ForbiddenHeadS3(),
+            aws[1],
+            date=DATE,
+            bucket=BUCKET,
+            bronze_prefix=BRONZE,
+            url=URL,
+            secret_id=SECRET_ID,
+        )
+
+    assert api.requests == []

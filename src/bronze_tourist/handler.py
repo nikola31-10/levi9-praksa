@@ -87,6 +87,17 @@ def parse_date(value) -> str:
     return value
 
 
+def parse_event(event) -> tuple[str, bool]:
+    """Return (date, overwrite) from {"date": "YYYY-MM-DD", "overwrite": bool}; else ValueError."""
+    if not isinstance(event, dict):
+        raise ValueError('event must be a JSON object like {"date": "YYYY-MM-DD"}')
+    overwrite = event.get("overwrite", False)
+    # Strict bool: a string such as "false" must not turn overwriting on.
+    if not isinstance(overwrite, bool):
+        raise ValueError("overwrite must be true or false")
+    return parse_date(event.get("date")), overwrite
+
+
 def get_token(secrets, secret_id: str) -> str:
     return secrets.get_secret_value(SecretId=secret_id)["SecretString"].strip()
 
@@ -178,13 +189,14 @@ def ingest_date(
 
 
 def handler(event, context):
+    date, overwrite = parse_event(event)
     return ingest_date(
         boto3.client("s3"),
         boto3.client("secretsmanager"),
-        date=event.get("date"),
+        date=date,
         bucket=os.environ["TARGET_BUCKET"],
         bronze_prefix=os.environ["BRONZE_PREFIX"],
         url=require_https(os.environ["TOURIST_API_URL"]),
         secret_id=os.environ["TOURIST_SECRET_NAME"],
-        overwrite=event.get("overwrite") is True,
+        overwrite=overwrite,
     )

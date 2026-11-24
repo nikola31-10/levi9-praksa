@@ -121,7 +121,8 @@ class DataLakeStack(Stack):
             runtime=lambda_.Runtime.PYTHON_3_12,
             handler="handler.handler",
             code=lambda_.Code.from_asset(str(BRONZE_TOURIST_CODE), exclude=ASSET_EXCLUDE),
-            # Worst case: 4 attempts x 10 s HTTP timeout + 7 s backoff = 47 s.
+            # 4 attempts with a 10 s per-socket-operation timeout + 7 s backoff ≈ 47 s in the usual
+            # worst case; 90 s leaves margin for a slow, trickling response.
             timeout=Duration.seconds(90),
             memory_size=128,
             # Only the secret's name; the token is read from Secrets Manager at runtime.
