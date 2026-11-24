@@ -147,10 +147,23 @@ TDD: testovi pre implementacije u koracima 1–4.
 - **Provera:** `git grep` ne nalazi account ID, ključeve ni tokene.
 - Commit: `DP-5: Update docs after bronze tourist ingest`
 
-### 8. Review, push i PR (uz potvrdu) — ⏳ sledeće
+### 8. Review, push i PR (uz potvrdu) — ✅ review i redeploy urađeni, PR u toku
 - `/agent-skills:review`; nalazi → zasebni commitovi.
 - `git push -u origin feature/DP-5-bronze-tourist`, PR ka `develop` (preko `gh` iz PowerShell-a ako
   postoji, inače ručno); ne spaja se dok mentor ne odobri.
+- **Rezultat review-a** (nezavisni `code-reviewer` agent + mutation probe): APPROVE, bez Critical/Required.
+  - Opt: prekinuta veza pri čitanju odgovora (`RemoteDisconnected`, `IncompleteRead`) nije išla u retry
+    (`urllib` umotava u `URLError` samo greške slanja) → `DP-5: Retry dropped connections in tourist API calls`
+    (test i sa pravim socket-om).
+  - Opt: izuzetak iz `invoke` (throttling, timeout) ili neočekivan payload prekidao je backfill pre sažetka
+    → `DP-5: Keep backfill going when an invoke raises`.
+  - Mutation probe: 15/17 uhvaćeno; preživele M9 (`"overwrite": "false"` kao string) i M10 (403 pri proveri
+    postojanja = „ne postoji“) + Nit (event koji nije objekat) → `DP-5: Validate tourist Lambda event strictly`;
+    ponovljene ciljane mutacije 7/7 uhvaćene. Ukupno 101 test.
+  - Prihvaćeno bez izmene: HEAD-pa-PUT nije atomično (paralelni pozivi za isti datum mogu oba upisati) —
+    odgovor je deterministički, bucket verzionisan, backfill sekvencijalan; `IfNoneMatch="*"` je opcija za kasnije.
+- **Redeploy** (uz potvrdu): `cdk diff` → samo `[~] Code.S3Key` na `BronzeTouristFunction`; deploy prošao
+  (~39 s, `LastUpdateStatus: Successful`); invoke `2022-04-01` → `skipped`, i dalje 48 verzija u `bronze/tourist/`.
 
 ## Fajlovi
 - Novi: `src/bronze_tourist/{__init__,handler}.py`, `src/backfill_tourist.py`,

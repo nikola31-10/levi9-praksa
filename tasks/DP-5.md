@@ -81,4 +81,11 @@ svaki dan.
 - [x] Neuspeli poziv se ponavlja još 2–3 puta pre prijave greške.
 - [x] Backfill je pokrenut za svih 48 jedinstvenih datuma iz `pollution` podataka i u `bronze/tourist/` postoji 48 fajlova.
 - [x] Testovi (`moto` + mockovan API) pokrivaju uspeh i grešku, broj pokušaja i odsustvo tokena u logovima; `ruff check`, `ruff format --check` i `pytest` prolaze.
-- [ ] Commit poruke u formatu `DP-5: ...`, PR otvoren ka `develop`.
+- [ ] Commit poruke u formatu `DP-5: ...`, PR otvoren ka `develop`. *(Svi commitovi su `DP-5: ...`; stavka se
+  štiklira pošto je PR otvoren — kao kod DP-4, u prvom commitu sledećeg tiketa.)*
+
+## Rezultat
+
+- Lambda `BronzeTouristFunction` deploy-ovana u `NikolaDataLakeStack` (`eu-north-1`), poslednji redeploy posle
+  code review ispravki; `bronze/tourist/` ima 48 fajlova (`2022-03-30` – `2022-05-16`), Lviv 18 412 – 43 348.
+- Detalji (security nalazi, review, mutation probe, rezultati deploy-a i backfill-a): `tasks/plan.md`.
