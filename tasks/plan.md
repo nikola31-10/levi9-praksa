@@ -23,13 +23,13 @@ Alati su instalirani: Python 3.12.10, CDK CLI 2.1149.0, Node 26, AWS CLI 2.41.
 
 Svaki korak se završava zelenim proverama i jednim commitom `DP-3: ...` (na engleskom).
 
-### 0. Commit dokumentacije
+### 0. Commit dokumentacije — ✅ urađeno
 - Snimiti ovaj plan kao `tasks/plan.md`.
 - `git add CLAUDE.md tasks/DP-3.md tasks/plan.md`
 - Commit: `DP-3: Add CLAUDE.md, task spec and implementation plan`
 - **Provera:** `git status` je čist, a `git log -1` prikazuje poruku sa prefiksom `DP-3:`.
 
-### 1. CDK skeleton
+### 1. CDK skeleton — ✅ urađeno
 - `cdk init app --language python --generate-only` u novom `infra/`. Flag `--generate-only` ne pravi venv ni git.
 - Obrisati generisane fajlove koji ne trebaju (`source.bat`, `README.md` iz šablona i `.gitignore` ako duplira koreni).
   Preimenovati stack u `DataLakeStack` (`infra/infra/data_lake_stack.py`).
@@ -39,7 +39,7 @@ Svaki korak se završava zelenim proverama i jednim commitom `DP-3: ...` (na eng
 - **Provera:** `cdk synth` (iz `infra/`) prolazi i daje prazan stack, a `git status` ne prikazuje `cdk.out/`.
 - Commit: `DP-3: Initialize Python CDK app for eu-north-1`
 
-### 2. Ruff i pytest
+### 2. Ruff i pytest — ✅ urađeno
 - Root `pyproject.toml`: `[tool.ruff]` (line-length 100, target py312, pravila `E,F,I,UP,B`) i
   `[tool.pytest.ini_options]`.
 - Provući `ruff format .` i `ruff check --fix .` kroz ceo repo, uključujući `src/download_sample.py`.
@@ -47,7 +47,7 @@ Svaki korak se završava zelenim proverama i jednim commitom `DP-3: ...` (na eng
 - **Provera:** `ruff check .`, `ruff format --check .` i `pytest` prolaze iz korena.
 - Commit: `DP-3: Configure ruff and pytest`
 
-### 3. S3 bucket (TDD)
+### 3. S3 bucket (TDD) — ✅ urađeno
 - Prvo napisati testove koji padaju (`aws_cdk.assertions.Template`). Testovi proveravaju:
   - `BucketEncryption` → `SSEAlgorithm: AES256`;
   - `PublicAccessBlockConfiguration` sa sva 4 flaga `true`;
@@ -63,7 +63,7 @@ Svaki korak se završava zelenim proverama i jednim commitom `DP-3: ...` (na eng
 - **Provera:** svi testovi prolaze, ruff je čist, a `cdk synth` prolazi bez upozorenja.
 - Commit: `DP-3: Add encrypted data lake bucket with medallion prefixes`
 
-### 4. Deploy i destroy na AWS-u (uz potvrdu korisnika)
+### 4. Deploy i destroy na AWS-u (uz potvrdu korisnika) — ✅ urađeno (2026-11-24)
 - Proveriti identitet (`aws sts get-caller-identity`) i to da je `eu-north-1` bootstrap-ovan
   (`aws cloudformation describe-stacks --stack-name CDKToolkit --region eu-north-1`).
   Ako nije, `cdk bootstrap` se radi tek uz tvoju potvrdu.
@@ -75,15 +75,20 @@ Svaki korak se završava zelenim proverama i jednim commitom `DP-3: ...` (na eng
 - Uz tvoju potvrdu pokrenuti `cdk destroy`.
 - **Provera:** `describe-stacks` za stack vraća grešku „does not exist“, a `aws s3 ls s3://<bucket>` vraća `NoSuchBucket`.
 - Bez commita, osim ako deploy otkrije potrebnu ispravku (tada `DP-3: Fix ...`).
+- **Rezultat:** `cdk diff` je pokazao da u deljenom nalogu već postoji tuđi `DataLakeStack`, pa bi deploy
+  zamenio njegove resurse. Zato je stack preimenovan u `NikolaDataLakeStack`
+  (`DP-3: Fix stack name clash in shared AWS account`). Deploy je prošao, a sve AWS CLI provere su zelene
+  (prefiksi, `AES256`, 4× `true`, verzionisanje `Enabled`, HTTP → `403`). Destroy je takođe prošao:
+  stack „does not exist“, bucket `NoSuchBucket`.
 
-### 5. Usklađivanje dokumentacije
+### 5. Usklađivanje dokumentacije — ✅ urađeno
 - U `CLAUDE.md` ukloniti „još ne postoji“ kod `infra/` i dodati stvarni setup venv-a (`pip install ...`).
   Proveriti da putanja za jedan test odgovara stvarnoj.
 - Štiklirati kriterijume prihvatanja u `tasks/DP-3.md` i statuse u `tasks/plan.md`.
 - **Provera:** sve komande iz `CLAUDE.md` rade onako kako su napisane, a `git grep` ne nalazi account ID, ključeve ni tokene.
 - Commit: `DP-3: Update docs after infra setup`
 
-### 6. Push i PR (uz potvrdu korisnika)
+### 6. Push i PR (uz potvrdu korisnika) — ⏳ sledeće
 - `git push -u origin feature/DP-3-infra`, pa `gh pr create --base develop` sa opisom i rezultatima provera.
 - **Provera:** PR je otvoren ka `develop`, a ne ka `main`.
 

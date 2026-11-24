@@ -71,10 +71,10 @@ cdk destroy
 Nakon `cdk destroy` proveriti da bucket i stack više ne postoje.
 
 ## Kriterijumi prihvatanja
-- [ ] CDK projekat u Pythonu postoji u `infra/` i `cdk synth` prolazi.
-- [ ] `ruff check`, `ruff format --check` i `pytest` prolaze.
-- [ ] `CLAUDE.md` postoji i sadrži grad, region, izvorni bucket, komande, pravila za tajne i git pravila.
-- [ ] S3 bucket je enkriptovan, javni pristup blokiran, SSL obavezan, prefiksi `bronze/`, `silver/`, `gold/` postoje.
-- [ ] `cdk deploy` i `cdk destroy` uspešno izvršeni.
-- [ ] Nijedna tajna ni account ID nisu commitovani.
+- [x] CDK projekat u Pythonu postoji u `infra/` i `cdk synth` prolazi.
+- [x] `ruff check`, `ruff format --check` i `pytest` prolaze.
+- [x] `CLAUDE.md` postoji i sadrži grad, region, izvorni bucket, komande, pravila za tajne i git pravila.
+- [x] S3 bucket je enkriptovan, javni pristup blokiran, SSL obavezan, prefiksi `bronze/`, `silver/`, `gold/` postoje.
+- [x] `cdk deploy` i `cdk destroy` uspešno izvršeni.
+- [x] Nijedna tajna ni account ID nisu commitovani.
 - [ ] Commit poruke u formatu `DP-3: ...`, PR otvoren ka `develop`.

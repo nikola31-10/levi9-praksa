@@ -22,21 +22,27 @@ predlog JOIN-a). Specifikacija tekućeg zadatka je u `tasks/DP-<broj>.md`.
 ## Struktura
 
 - `src/` — Python kod pipeline-a (`download_sample.py`: uzorak iz S3 + Tourist API sa retry-jem).
-- `infra/` — CDK aplikacija (uvodi se u DP-3; još ne postoji).
+- `infra/` — CDK aplikacija: stack `NikolaDataLakeStack` (`infra/infra/data_lake_stack.py`) sa S3
+  data lake bucket-om (`bronze/`, `silver/`, `gold/`); testovi u `infra/tests/unit/`.
+- `pyproject.toml` (koren) — ruff i pytest konfiguracija; jedan `.venv/` u korenu repoa.
 - `docs/` — dokumentacija o podacima; `tasks/` — specifikacije zadataka.
 - `data/` — lokalni keš preuzetih podataka, van gita.
 
 ## Komande
 
 ```bash
+python -m venv .venv                    # jednom, u korenu repoa
 .venv\Scripts\activate                  # Windows (PowerShell); Linux/macOS: source .venv/bin/activate
-pytest                                  # svi testovi
-pytest tests/test_x.py::test_name       # jedan test
+pip install -r infra/requirements.txt -r infra/requirements-dev.txt
+pytest                                  # svi testovi (iz korena)
+pytest infra/tests/unit/test_data_lake_stack.py::test_name   # jedan test
 ruff check .                            # lint (--fix za automatske ispravke)
 ruff format .                           # formatiranje (--check u proveri)
+$env:AWS_PROFILE = "nikola"             # PowerShell; bash: export AWS_PROFILE=nikola
 cdk synth                               # iz infra/
-cdk deploy                              # iz infra/
-cdk destroy                             # iz infra/
+cdk diff                                # iz infra/ — obavezno pre deploy/destroy
+cdk deploy NikolaDataLakeStack          # iz infra/
+cdk destroy NikolaDataLakeStack         # iz infra/
 python src/download_sample.py [-n 10] [--date 2022-04-01]
 ```
 
@@ -53,6 +59,9 @@ Pre commita moraju proći `ruff check .`, `ruff format --check .` i `pytest`.
 **AWS**
 - U izvorni bucket `levi9-praksa-2026-data` se nikad ne piše niti se iz njega briše.
 - `cdk deploy` i `cdk destroy` pokretati tek uz potvrdu korisnika.
+- AWS nalog je **deljen sa drugim praktikantima** (npr. tuđi `DataLakeStack`, `StorageStack`,
+  `TouristApiStack`). Naši stack-ovi imaju prefiks `Nikola`; pre deploy-a/destroy-a pokrenuti
+  `cdk diff` i stati ako diff menja ili briše (`[-]`/`[~]`) resurse koji nisu naši.
 
 **Git**
 - Grane: `feature/DP-<broj>-<opis>`, uvek iz ažurnog `develop`; PR se otvara ka `develop`.
