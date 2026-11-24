@@ -331,6 +331,28 @@ def test_tourist_reads_only_the_token_secret(template):
             assert f':secret:{TOURIST_SECRET_NAME}-??????"' in resource
 
 
+def test_secret_arn_does_not_embed_the_account_id():
+    # With a real env (as in app.py) the secret ARN must use ${AWS::AccountId}, not the literal
+    # account. (CDK's own asset bucket names in the template contain the account regardless.)
+    fake_account = "111122223333"
+    app = cdk.App()
+    stack = DataLakeStack(
+        app, STACK_NAME, env=cdk.Environment(account=fake_account, region="eu-north-1")
+    )
+    env_template = assertions.Template.from_stack(stack)
+    secret_resources = [
+        r
+        for s in _tourist_statements(env_template)
+        if any(a.startswith("secretsmanager:") for a in _as_list(s["Action"]))
+        for r in _resources(s)
+    ]
+    assert secret_resources
+    for resource in secret_resources:
+        assert fake_account not in resource
+        assert '{"Ref": "AWS::AccountId"}' in resource
+        assert f':secret:{TOURIST_SECRET_NAME}-??????"' in resource
+
+
 def test_tourist_uses_only_s3_and_the_secret(template):
     services = {a.split(":")[0] for a in _tourist_actions(template)}
     assert services == {"s3", "secretsmanager"}

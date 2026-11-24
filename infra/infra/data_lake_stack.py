@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from aws_cdk import CfnOutput, Duration, RemovalPolicy, Stack
+from aws_cdk import ArnFormat, Aws, CfnOutput, Duration, RemovalPolicy, Stack
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
@@ -134,9 +134,17 @@ class DataLakeStack(Stack):
 
         # Least privilege: read only the token secret, read/write only bronze/tourist/.
         # Read serves the "already exists" check (List* makes a missing key 404 instead of 403).
-        token = secretsmanager.Secret.from_secret_name_v2(
-            self, "TouristTokenSecret", TOURIST_SECRET_NAME
+        # ${AWS::AccountId}/${AWS::Region} keep the account out of the policy ARN; grant_read on a
+        # partial ARN adds the "-??????" suffix that Secrets Manager appends to secret names.
+        token_arn = self.format_arn(
+            service="secretsmanager",
+            resource="secret",
+            resource_name=TOURIST_SECRET_NAME,
+            arn_format=ArnFormat.COLON_RESOURCE_NAME,
+            account=Aws.ACCOUNT_ID,
+            region=Aws.REGION,
         )
+        token = secretsmanager.Secret.from_secret_partial_arn(self, "TouristTokenSecret", token_arn)
         token.grant_read(tourist)
         tourist_objects = f"{BRONZE_PREFIX}/tourist/*"
         bucket.grant_read(tourist, tourist_objects)
