@@ -1,5 +1,7 @@
+import http.server
 import io
 import json
+import threading
 import urllib.error
 import urllib.parse
 
@@ -71,7 +73,7 @@ def aws(monkeypatch):
 
 
 def _install(monkeypatch, api: FakeApi) -> FakeApi:
-    monkeypatch.setattr(tourist.urllib.request, "urlopen", api)
+    monkeypatch.setattr(tourist, "_open", api)
     return api
 
 
@@ -313,3 +315,96 @@ def test_handler_without_date_fails(aws, monkeypatch):
         tourist.handler({}, None)
 
     assert api.requests == []
+
+
+# --- Hardening ---
+
+
+class _Recorder(http.server.BaseHTTPRequestHandler):
+    """Local HTTP server: redirects (if `location` is set) or records the request headers."""
+
+    location = None
+    seen: list[dict] = []
+
+    def do_GET(self):
+        if self.location:
+            self.send_response(302)
+            self.send_header("Location", self.location)
+            self.end_headers()
+            return
+        type(self).seen.append(dict(self.headers))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(_body())
+
+    def log_message(self, *args):  # keep test output quiet
+        pass
+
+
+def _serve(handler_cls) -> http.server.ThreadingHTTPServer:
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_redirect_is_not_followed_so_token_is_not_forwarded(sleeps):
+    target_cls = type("Target", (_Recorder,), {"seen": []})
+    target = _serve(target_cls)
+    redirect_cls = type(
+        "Redirect", (_Recorder,), {"location": f"http://127.0.0.1:{target.server_port}/"}
+    )
+    redirect = _serve(redirect_cls)
+    try:
+        with pytest.raises(tourist.TouristApiError) as exc:
+            tourist.fetch_estimate(DATE, TOKEN, url=f"http://127.0.0.1:{redirect.server_port}/")
+    finally:
+        redirect.shutdown()
+        target.shutdown()
+
+    assert exc.value.status == 302
+    assert target_cls.seen == []  # the redirect target never received the bearer token
+    assert sleeps == []  # a redirect is not retried
+
+
+def test_handler_rejects_non_https_api_url(aws, monkeypatch):
+    monkeypatch.setenv("TARGET_BUCKET", BUCKET)
+    monkeypatch.setenv("BRONZE_PREFIX", BRONZE)
+    monkeypatch.setenv("TOURIST_API_URL", "http://tourist.example.test/")
+    monkeypatch.setenv("TOURIST_SECRET_NAME", SECRET_ID)
+    api = _install(monkeypatch, FakeApi(_body()))
+
+    with pytest.raises(ValueError, match="https"):
+        tourist.handler({"date": DATE}, None)
+
+    assert api.requests == []
+
+
+def test_oversized_response_is_rejected(aws, monkeypatch):
+    _install(monkeypatch, FakeApi(b" " * (tourist.MAX_BODY_BYTES + 1)))
+
+    with pytest.raises(tourist.TouristApiError, match="larger than"):
+        _ingest(aws)
+
+    assert _keys(aws[0]) == []
+
+
+def test_error_body_is_truncated(aws, monkeypatch, sleeps):
+    huge = urllib.error.HTTPError(URL, 503, "Unavailable", {}, io.BytesIO(b"x" * 100_000))
+    _install(monkeypatch, FakeApi(*[huge] * 4))
+
+    with pytest.raises(tourist.TouristApiError) as exc:
+        _ingest(aws)
+
+    assert len(str(exc.value)) < 2 * tourist.MAX_ERROR_CHARS
+
+
+def test_token_echoed_by_api_is_redacted(aws, monkeypatch, caplog):
+    echo = _http_error(401, f"Invalid Authorization header: Bearer {TOKEN}")
+    _install(monkeypatch, FakeApi(echo))
+
+    with pytest.raises(tourist.TouristApiError) as exc:
+        _ingest(aws)
+
+    assert TOKEN not in str(exc.value)
+    assert "***" in str(exc.value)
+    assert TOKEN not in caplog.text

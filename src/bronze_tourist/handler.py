@@ -38,6 +38,8 @@ logging.getLogger("botocore").setLevel(logging.INFO)
 DATE_FORMAT = "%Y-%m-%d"
 HTTP_TIMEOUT_SECONDS = 10
 MAX_ATTEMPTS = 4  # 1 call + 3 retries
+MAX_BODY_BYTES = 1024 * 1024  # a real answer is ~250 bytes; caps memory use on a bad response
+MAX_ERROR_CHARS = 200  # API error text kept in exceptions and logs
 
 
 class TouristApiError(Exception):
@@ -46,6 +48,32 @@ class TouristApiError(Exception):
     def __init__(self, message: str, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow redirects: urllib would re-send the Authorization header to any new host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # the 3xx then surfaces as an HTTPError
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _open(request: urllib.request.Request, timeout: float):
+    return _OPENER.open(request, timeout=timeout)
+
+
+def _error_text(raw: bytes, token: str) -> str:
+    """API error body, safe for logs: token redacted (in case the API echoes it), truncated."""
+    text = raw.decode(errors="replace").replace(token, "***")
+    return text if len(text) <= MAX_ERROR_CHARS else f"{text[:MAX_ERROR_CHARS]}..."
+
+
+def require_https(url: str) -> str:
+    if urllib.parse.urlsplit(url).scheme != "https":
+        raise ValueError("TOURIST_API_URL must be an https:// URL")
+    return url
 
 
 def parse_date(value) -> str:
@@ -66,8 +94,9 @@ def fetch_estimate(date: str, token: str, *, url: str, attempts: int = MAX_ATTEM
     """GET the raw API response body for the date.
 
     The API randomly answers 503, so server errors, timeouts and network errors are retried
-    with exponential backoff (1 s, 2 s, 4 s). Client errors (4xx) are not retried.
-    Log lines and errors only carry the date, attempt and status, never the request or token.
+    with exponential backoff (1 s, 2 s, 4 s). Client errors (4xx) and redirects (3xx, never
+    followed) are not retried. Bodies are size-capped. Log lines and errors only carry the date,
+    attempt, status and a redacted, truncated API message, never the request or token.
     """
     request = urllib.request.Request(
         f"{url}?{urllib.parse.urlencode({'date': date})}",
@@ -75,11 +104,14 @@ def fetch_estimate(date: str, token: str, *, url: str, attempts: int = MAX_ATTEM
     )
     for attempt in range(1, attempts + 1):
         try:
-            with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
-                return response.read()
+            with _open(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+                body = response.read(MAX_BODY_BYTES + 1)
+            if len(body) > MAX_BODY_BYTES:
+                raise TouristApiError(f"Tourist API response is larger than {MAX_BODY_BYTES} bytes")
+            return body
         except urllib.error.HTTPError as err:
-            body = err.read().decode(errors="replace")
-            error = TouristApiError(f"Tourist API returned {err.code}: {body}", err.code)
+            message = _error_text(err.read(MAX_ERROR_CHARS * 4), token)
+            error = TouristApiError(f"Tourist API returned {err.code}: {message}", err.code)
             if err.code < 500:
                 raise error from None
         except (urllib.error.URLError, TimeoutError) as err:
@@ -148,7 +180,7 @@ def handler(event, context):
         date=event.get("date"),
         bucket=os.environ["TARGET_BUCKET"],
         bronze_prefix=os.environ["BRONZE_PREFIX"],
-        url=os.environ["TOURIST_API_URL"],
+        url=require_https(os.environ["TOURIST_API_URL"]),
         secret_id=os.environ["TOURIST_SECRET_NAME"],
         overwrite=event.get("overwrite") is True,
     )
