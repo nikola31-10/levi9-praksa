@@ -7,8 +7,8 @@ extend-exclude = ["cdk.out"]
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["infra"]
+known-first-party = ["infra", "bronze_ingest"]
 
 [tool.pytest.ini_options]
-testpaths = ["infra/tests"]
-pythonpath = ["infra"]
+testpaths = ["infra/tests", "tests"]
+pythonpath = ["infra", "src"]

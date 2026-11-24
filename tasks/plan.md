@@ -1,103 +1,129 @@
-# DP-3 plan: CDK projekat i S3 data lake bucket
+# DP-4 plan: Bronze ingest Lambda (pollution + weather)
 
 ## Kontekst
 
-Spec: `tasks/DP-3.md`. Grana `feature/DP-3-infra` je napravljena iz ažurnog `develop`.
-Necommitovani su `CLAUDE.md` i `tasks/`. U repou trenutno postoje samo `src/download_sample.py` i `docs/`.
-Ne postoje Python infra, testovi, pyproject ni requirements.
-Alati su instalirani: Python 3.12.10, CDK CLI 2.1149.0, Node 26, AWS CLI 2.41.
+Spec: `tasks/DP-4.md`. Grana `feature/DP-4-bronze-pollution-weather` je napravljena iz ažurnog `develop`
+i već ima commit `DP-4: Add DP-4 task spec and close DP-3 PR checklist`.
 
-**Cilj:** dobiti CDK aplikaciju u Pythonu (`infra/`) sa jednim S3 bucket-om za
-`bronze/`, `silver/` i `gold/`. Uz nju idu ruff, pytest i provera `cdk deploy` → `cdk destroy` na AWS-u.
+**Cilj:** prvi deo pipeline-a — Lambda u `NikolaDataLakeStack` koja kopira sirove Lviv fajlove iz
+`s3://levi9-praksa-2026-data/{pollution,weather}/<lokacija>/` u naš data lake bucket pod `bronze/`,
+bez izmene sadržaja, i preskače fajlove koji već postoje u bronze.
 
-**Odluke o rasporedu:**
-- Jedan `.venv/` u korenu repoa (već je u `.gitignore`).
-- `pyproject.toml` u korenu sadrži ruff i pytest konfiguraciju (`testpaths = ["infra/tests"]`,
-  `pythonpath = ["infra"]`). Tako `pytest` i `ruff` rade iz korena, kako piše u `CLAUDE.md`.
-- `infra/` ima sopstvene `requirements.txt` (aws-cdk-lib, constructs) i `requirements-dev.txt`
-  (pytest, ruff). `cdk` komande se pokreću iz `infra/`.
-- Ime bucket-a ne zadajemo, nego ga generiše CDK. Time izbegavamo upisivanje account ID-a i kolizije imena.
-  Ime se dobija preko `CfnOutput`.
+**Polazno stanje:** `infra/infra/data_lake_stack.py` (bucket + `BucketDeployment` za prefikse + log group),
+testovi u `infra/tests/unit/test_data_lake_stack.py`, root `pyproject.toml` (ruff + pytest,
+`testpaths = ["infra/tests"]`, `pythonpath = ["infra"]`). `src/download_sample.py` već ima obrazac za
+listanje sa paginatorom i prefiks `<dataset>/<lokacija>/` sa obaveznim završnim `/`.
+
+**Odluke (potvrđene):**
+- Env var za grad je **pun naziv lokacije**: `CITY_LOCATION="1979 - Zelena 27, Lviv, Ukraine"`.
+- Bronze ključ je **ogledalo izvora**: `pollution/<lok>/<DD-MM-YYYY>/<fajl>` → `bronze/pollution/<lok>/<DD-MM-YYYY>/<fajl>`.
+
+**Ostale odluke:**
+- Lambda je u istom stack-u kao bucket (direktna referenca, bez cross-stack exporta).
+- Kod Lambde: `src/bronze_ingest/handler.py` (zaseban paket → mali asset, bez `download_sample.py`).
+  Runtime Python 3.12; `boto3` dolazi iz runtime-a, nema bundlinga.
+- Provera postojanja: **jedno listanje** `bronze/<folder>/<lok>/` po folderu u `set`, pa `if dest in existing`.
+  To je ista provera kao `head_object` po fajlu, ali 2 poziva umesto ~4 100.
+- Kopiranje: server-side `copy_object` (bajtovi se ne menjaju, nema download-a u Lambdu).
+- Env varijable: `SOURCE_BUCKET`, `TARGET_BUCKET`, `CITY_LOCATION`, `SOURCE_FOLDERS="pollution,weather"`,
+  `BRONZE_PREFIX="bronze"`. Vrednosti su konstante u CDK stack-u, ne u kodu Lambde.
+- Greške se ne gutaju: izuzetak ruši invocation; ponovno pokretanje je bezbedno jer se postojeći fajlovi preskaču.
+- IAM najmanjih privilegija: izvor — samo `grant_read` na `pollution/<lok>/*` i `weather/<lok>/*`;
+  naš bucket — `grant_read` + `grant_put` na `bronze/*` (bez `DeleteObject`).
+- Bez okidača (schedule/event) — tiket ga ne traži; Lambda se pokreće ručno (`aws lambda invoke`).
+- `tasks/plan.md` se zamenjuje ovim planom (DP-3 plan ostaje u git istoriji).
 
 ## Koraci
 
-Svaki korak se završava zelenim proverama i jednim commitom `DP-3: ...` (na engleskom).
+Svaki korak: `ruff check .`, `ruff format --check .`, `pytest` zeleni → jedan commit `DP-4: ...`.
 
-### 0. Commit dokumentacije — ✅ urađeno
+### 0. Plan — ✅ urađeno
 - Snimiti ovaj plan kao `tasks/plan.md`.
-- `git add CLAUDE.md tasks/DP-3.md tasks/plan.md`
-- Commit: `DP-3: Add CLAUDE.md, task spec and implementation plan`
-- **Provera:** `git status` je čist, a `git log -1` prikazuje poruku sa prefiksom `DP-3:`.
+- Commit: `DP-4: Add implementation plan`
 
-### 1. CDK skeleton — ✅ urađeno
-- `cdk init app --language python --generate-only` u novom `infra/`. Flag `--generate-only` ne pravi venv ni git.
-- Obrisati generisane fajlove koji ne trebaju (`source.bat`, `README.md` iz šablona i `.gitignore` ako duplira koreni).
-  Preimenovati stack u `DataLakeStack` (`infra/infra/data_lake_stack.py`).
-- U `app.py` postaviti `env=cdk.Environment(account=os.getenv("CDK_DEFAULT_ACCOUNT"), region="eu-north-1")`.
-- Napraviti root `.venv`, pa `pip install -r infra/requirements.txt -r infra/requirements-dev.txt`.
-- Dopuniti `.gitignore`: `cdk.out/`, `.pytest_cache/`, `.ruff_cache/`.
-- **Provera:** `cdk synth` (iz `infra/`) prolazi i daje prazan stack, a `git status` ne prikazuje `cdk.out/`.
-- Commit: `DP-3: Initialize Python CDK app for eu-north-1`
+### 1. Test infrastruktura za `src/` — ✅ urađeno
+- `infra/requirements-dev.txt`: dodati `moto[s3]==<aktuelna 5.x>` (tačna verzija pri instalaciji).
+- `pyproject.toml`: `testpaths = ["infra/tests", "tests"]`, `pythonpath = ["infra", "src"]`,
+  isort `known-first-party = ["infra", "bronze_ingest"]`.
+- Kreirati `tests/` u korenu (prazan za sada → pytest i dalje nalazi postojeće testove).
+- **Provera:** `pip install -r infra/requirements-dev.txt`, `pytest` prolazi kao i pre.
+- Commit: `DP-4: Add moto and pytest config for pipeline code`
 
-### 2. Ruff i pytest — ✅ urađeno
-- Root `pyproject.toml`: `[tool.ruff]` (line-length 100, target py312, pravila `E,F,I,UP,B`) i
-  `[tool.pytest.ini_options]`.
-- Provući `ruff format .` i `ruff check --fix .` kroz ceo repo, uključujući `src/download_sample.py`.
-- Smoke test `infra/tests/unit/test_data_lake_stack.py`: stack se sintetiše (`Template.from_stack`).
-- **Provera:** `ruff check .`, `ruff format --check .` i `pytest` prolaze iz korena.
-- Commit: `DP-3: Configure ruff and pytest`
+### 2. Lambda handler — ✅ urađeno
+- `src/bronze_ingest/__init__.py` (prazan) i `src/bronze_ingest/handler.py`:
+  - `list_keys(s3, bucket, prefix) -> list[str]` — paginator `list_objects_v2` (Lviv ima >1000 fajlova).
+  - `copy_to_bronze(s3, *, source_bucket, target_bucket, location, folders, bronze_prefix) -> dict`
+    — za svaki folder: `existing = set(list_keys(target, f"{bronze}/{folder}/{location}/"))`,
+    za svaki izvorni ključ `dest = f"{bronze}/{key}"`; ako postoji → `skipped += 1`, inače `copy_object`.
+    Vraća `{"pollution": {"copied": n, "skipped": m}, "weather": {...}}`.
+  - `handler(event, context)` — čita env (`os.environ[...]`, fail-fast na nedostajuću), kreira
+    `boto3.client("s3")`, loguje sažetak po folderu (`logging`), vraća sažetak.
+- **Provera:** ruff čist, `python -c "import bronze_ingest.handler"` (sa `src` na putanji) prolazi.
+- Commit: `DP-4: Add bronze ingest Lambda handler`
 
-### 3. S3 bucket (TDD) — ✅ urađeno
-- Prvo napisati testove koji padaju (`aws_cdk.assertions.Template`). Testovi proveravaju:
-  - `BucketEncryption` → `SSEAlgorithm: AES256`;
-  - `PublicAccessBlockConfiguration` sa sva 4 flaga `true`;
-  - verzionisanje `Enabled`;
-  - bucket policy sa `Deny` za `aws:SecureTransport = false`;
-  - `Custom::CDKBucketDeployment` (prefiksi) i `Custom::S3AutoDeleteObjects`;
-  - `CfnOutput` sa imenom bucket-a.
-- Zatim implementacija u `DataLakeStack`:
-  - `s3.Bucket` sa `encryption=S3_MANAGED`, `block_public_access=BLOCK_ALL`, `enforce_ssl=True`,
-    `versioned=True`, `removal_policy=DESTROY` i `auto_delete_objects=True`;
-  - `BucketDeployment` sa `Source.data("bronze/.keep", "")` i istim za `silver/` i `gold/`;
-  - `CfnOutput("DataLakeBucketName")`.
-- **Provera:** svi testovi prolaze, ruff je čist, a `cdk synth` prolazi bez upozorenja.
-- Commit: `DP-3: Add encrypted data lake bucket with medallion prefixes`
+### 3. Moto testovi za handler (`tests/test_bronze_ingest.py`) — ✅ urađeno
+Fixture: `mock_aws`, lažni kredencijali preko `monkeypatch`, oba bucketa u `eu-north-1`. Testovi:
+- kopira fajlove obe grupe u `bronze/<folder>/<lok>/<datum>/<fajl>` sa **identičnim bajtovima**;
+- ignoriše druge lokacije (uklj. lokaciju koja počinje istim tekstom) i druge prefikse (`pollution-reduced/`);
+- preskače fajl koji već postoji u bronze i **ne prepisuje** ga (unapred upisan drugačiji sadržaj);
+- drugo pokretanje: `copied == 0`, `skipped == ukupno` (idempotentnost);
+- paginacija: >1000 izvornih fajlova u jednom folderu se svi kopiraju;
+- `handler` čita konfiguraciju iz env varijabli i vraća sažetak; bez env varijable → `KeyError`.
+- **Provera:** `pytest` zelen; po potrebi ispravke handlera idu u ovaj commit samo ako ih test otkrije.
+- Commit: `DP-4: Add moto tests for bronze ingest`
 
-### 4. Deploy i destroy na AWS-u (uz potvrdu korisnika) — ✅ urađeno (2026-11-24)
-- Proveriti identitet (`aws sts get-caller-identity`) i to da je `eu-north-1` bootstrap-ovan
-  (`aws cloudformation describe-stacks --stack-name CDKToolkit --region eu-north-1`).
-  Ako nije, `cdk bootstrap` se radi tek uz tvoju potvrdu.
-- Uz tvoju potvrdu pokrenuti `cdk deploy`.
-- **Provera:**
-  - `aws s3 ls s3://<bucket>/` prikazuje `bronze/`, `silver/` i `gold/`;
-  - `get-bucket-encryption` vraća `AES256`;
-  - `get-public-access-block` prikazuje sva 4 flaga sa vrednošću `true`.
-- Uz tvoju potvrdu pokrenuti `cdk destroy`.
-- **Provera:** `describe-stacks` za stack vraća grešku „does not exist“, a `aws s3 ls s3://<bucket>` vraća `NoSuchBucket`.
-- Bez commita, osim ako deploy otkrije potrebnu ispravku (tada `DP-3: Fix ...`).
-- **Rezultat:** `cdk diff` je pokazao da u deljenom nalogu već postoji tuđi `DataLakeStack`, pa bi deploy
-  zamenio njegove resurse. Zato je stack preimenovan u `NikolaDataLakeStack`
-  (`DP-3: Fix stack name clash in shared AWS account`). Deploy je prošao, a sve AWS CLI provere su zelene
-  (prefiksi, `AES256`, 4× `true`, verzionisanje `Enabled`, HTTP → `403`). Destroy je takođe prošao:
-  stack „does not exist“, bucket `NoSuchBucket`.
+### 4. Lambda u CDK stack-u (TDD: prvo testovi u `test_data_lake_stack.py`) — ✅ urađeno
+- Testovi:
+  - `AWS::Lambda::Function` sa `Runtime: python3.12`, handlerom i env varijablama iz konstanti;
+  - IAM policy: `s3:GetObject*` samo na `arn:aws:s3:::levi9-praksa-2026-data/<folder>/<lok>/*`,
+    `s3:PutObject` na `<naš bucket>/bronze/*`, **nijedna** `s3:DeleteObject*` akcija ka izvoru ni ka nama;
+  - sopstveni log group (retencija 1 nedelja, `Delete`);
+  - `CfnOutput` sa imenom funkcije.
+  - Prilagoditi postojeći `test_deployment_log_group_is_deleted_with_stack` (sada postoje 2 log grupe
+    i 2 funkcije — tražiti po vezi umesto `len == 1`).
+- Implementacija u `infra/infra/data_lake_stack.py`:
+  - konstante `SOURCE_BUCKET_NAME`, `CITY_LOCATION`, `SOURCE_FOLDERS`, `BRONZE_PREFIX`;
+  - `s3.Bucket.from_bucket_name(...)` za izvor;
+  - `lambda_.Function(runtime=PYTHON_3_12, handler="handler.handler",
+    code=Code.from_asset(<repo>/src/bronze_ingest), timeout=10 min, memory_size=256, environment=..., log_group=...)`;
+  - grantovi kao u „Ostale odluke“; `CfnOutput("BronzeIngestFunctionName")`.
+- **Provera:** pytest + ruff zeleni, `cdk synth` (iz `infra/`) prolazi bez upozorenja; u šablonu ne postoji account ID.
+- Commit: `DP-4: Add bronze ingest Lambda to data lake stack`
 
-### 5. Usklađivanje dokumentacije — ✅ urađeno
-- U `CLAUDE.md` ukloniti „još ne postoji“ kod `infra/` i dodati stvarni setup venv-a (`pip install ...`).
-  Proveriti da putanja za jedan test odgovara stvarnoj.
-- Štiklirati kriterijume prihvatanja u `tasks/DP-3.md` i statuse u `tasks/plan.md`.
-- **Provera:** sve komande iz `CLAUDE.md` rade onako kako su napisane, a `git grep` ne nalazi account ID, ključeve ni tokene.
-- Commit: `DP-3: Update docs after infra setup`
+### 5. Deploy i provera na AWS-u (svaka AWS izmena tek uz tvoju izričitu potvrdu) — ✅ urađeno (2026-11-24)
+- Read-only: `aws sts get-caller-identity`, `aws s3api get-bucket-location --bucket levi9-praksa-2026-data`.
+- `cdk diff` — stati ako menja/briše (`[-]`/`[~]`) bilo šta što nije `Nikola*`.
+- **Uz potvrdu:** `cdk deploy NikolaDataLakeStack`.
+- `aws lambda invoke` → sažetak: pollution `copied=2059`, weather `copied=2060` (prema `docs/data-profile.md`).
+- Provera: broj objekata pod `bronze/pollution/` i `bronze/weather/` odgovara izvoru; za uzorak fajlova
+  ETag/sadržaj je identičan izvoru; trajanje invocation-a je ispod timeout-a (inače korigovati).
+- Drugo `aws lambda invoke` → `copied=0`, `skipped=4119`.
+- Pitati te da li stack ostaje deploy-ovan za sledeće tikete ili ide `cdk destroy` (uz potvrdu).
+- Bez commita, osim ako deploy otkrije ispravku (`DP-4: Fix ...`).
+- **Rezultat:** izvorni bucket je u `eu-north-1`; `cdk diff` je imao samo `[+]` resurse našeg stack-a.
+  Deploy je prošao (`CREATE_COMPLETE`). Prvo pokretanje: pollution `copied=2059`, weather `copied=2060`
+  (~333 s, ~55 % timeout-a); svi ključevi, ETag-ovi i veličine u `bronze/` se poklapaju sa izvorom, a uzorak
+  fajlova je bajt-identičan. Drugo pokretanje: `copied=0`, `skipped=4119` (~9 s). Ispravke nisu bile potrebne.
+  Stack ostaje deploy-ovan za sledeće tikete (bez `cdk destroy`).
 
-### 6. Push i PR (uz potvrdu korisnika) — ⏳ sledeće
-- `git push -u origin feature/DP-3-infra`, pa `gh pr create --base develop` sa opisom i rezultatima provera.
-- **Provera:** PR je otvoren ka `develop`, a ne ka `main`.
+### 6. Dokumentacija — ✅ urađeno
+- `CLAUDE.md`: struktura (`src/bronze_ingest/`, `tests/`), komanda za ručno pokretanje Lambde.
+- Štiklirati kriterijume u `tasks/DP-4.md` i statuse u `tasks/plan.md`.
+- **Provera:** `git grep` ne nalazi account ID, ključeve ni tokene.
+- Commit: `DP-4: Update docs after bronze ingest`
+
+### 7. Push i PR (uz tvoju potvrdu) — ⏳ sledeće
+- Pre PR-a ponovo pročitati tabelu *Common Rationalizations* iz incremental-implementation skill-a i
+  proći kroz commite u odnosu na nju.
+- `git push -u origin feature/DP-4-bronze-pollution-weather`, `gh pr create --base develop`
+  (opis + rezultati provera). **Provera:** PR ide ka `develop`, ne ka `main`.
 
 ## Fajlovi
-- Novi: `tasks/plan.md`, `pyproject.toml`, `infra/app.py`, `infra/cdk.json`,
-  `infra/infra/data_lake_stack.py`, `infra/requirements*.txt`, `infra/tests/unit/test_data_lake_stack.py`
-- Izmenjeni: `.gitignore`, `CLAUDE.md`, `tasks/DP-3.md`, `src/download_sample.py` (samo ruff format)
+- Novi: `src/bronze_ingest/{__init__,handler}.py`, `tests/test_bronze_ingest.py`
+- Izmenjeni: `infra/infra/data_lake_stack.py`, `infra/tests/unit/test_data_lake_stack.py`,
+  `infra/requirements-dev.txt`, `pyproject.toml`, `CLAUDE.md`, `tasks/plan.md`, `tasks/DP-4.md`
 
 ## Završna provera (end-to-end)
 `ruff check . && ruff format --check . && pytest`, zatim `cd infra && cdk synth`.
-Posle toga ide ciklus `deploy` → AWS CLI provere → `destroy` iz koraka 4.
-Na kraju PR ka `develop` sa svim commitima u formatu `DP-3: ...`.
+Posle toga (uz potvrdu) `cdk diff` → `cdk deploy` → dva `aws lambda invoke` (kopiranje pa sve preskočeno)
+→ provera broja i sadržaja fajlova u `bronze/`. Na kraju PR ka `develop` sa commitima `DP-4: ...`.

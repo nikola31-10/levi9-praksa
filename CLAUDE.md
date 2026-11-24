@@ -21,9 +21,13 @@ predlog JOIN-a). Specifikacija tekućeg zadatka je u `tasks/DP-<broj>.md`.
 
 ## Struktura
 
-- `src/` — Python kod pipeline-a (`download_sample.py`: uzorak iz S3 + Tourist API sa retry-jem).
+- `src/` — Python kod pipeline-a:
+  - `download_sample.py` — uzorak iz S3 + Tourist API sa retry-jem;
+  - `bronze_ingest/handler.py` — Lambda koja kopira Lviv `pollution/` i `weather/` fajlove u
+    `bronze/<folder>/<lokacija>/<DD-MM-YYYY>/<fajl>` i preskače postojeće (konfiguracija kroz env varijable).
+- `tests/` — moto testovi za kod iz `src/`.
 - `infra/` — CDK aplikacija: stack `NikolaDataLakeStack` (`infra/infra/data_lake_stack.py`) sa S3
-  data lake bucket-om (`bronze/`, `silver/`, `gold/`); testovi u `infra/tests/unit/`.
+  data lake bucket-om (`bronze/`, `silver/`, `gold/`) i bronze ingest Lambdom; testovi u `infra/tests/unit/`.
 - `pyproject.toml` (koren) — ruff i pytest konfiguracija; jedan `.venv/` u korenu repoa.
 - `docs/` — dokumentacija o podacima; `tasks/` — specifikacije zadataka.
 - `data/` — lokalni keš preuzetih podataka, van gita.
@@ -44,6 +48,10 @@ cdk diff                                # iz infra/ — obavezno pre deploy/dest
 cdk deploy NikolaDataLakeStack          # iz infra/
 cdk destroy NikolaDataLakeStack         # iz infra/
 python src/download_sample.py [-n 10] [--date 2022-04-01]
+# Ručno pokretanje bronze ingest Lambde (ime funkcije = output BronzeIngestFunctionName stack-a);
+# prvo pokretanje traje ~6 min, zato --cli-read-timeout 0
+aws cloudformation describe-stacks --stack-name NikolaDataLakeStack --query "Stacks[0].Outputs"
+aws lambda invoke --function-name <BronzeIngestFunctionName> --cli-read-timeout 0 out.json
 ```
 
 Pre commita moraju proći `ruff check .`, `ruff format --check .` i `pytest`.
