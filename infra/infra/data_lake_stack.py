@@ -1,8 +1,11 @@
 from aws_cdk import CfnOutput, RemovalPolicy, Stack
+from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3_deployment as s3deploy
 from constructs import Construct
 
+# The AWS account is shared with other interns, so the stack name must be unique.
+STACK_NAME = "NikolaDataLakeStack"
 MEDALLION_LAYERS = ("bronze", "silver", "gold")
 
 
@@ -24,6 +27,14 @@ class DataLakeStack(Stack):
             auto_delete_objects=True,
         )
 
+        # Owned by the stack so `cdk destroy` removes it (a default log group would be orphaned).
+        deployment_logs = logs.LogGroup(
+            self,
+            "MedallionPrefixesLogs",
+            retention=logs.RetentionDays.ONE_WEEK,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+
         # S3 has no real folders; an empty marker object makes each layer prefix visible.
         s3deploy.BucketDeployment(
             self,
@@ -32,6 +43,7 @@ class DataLakeStack(Stack):
             sources=[s3deploy.Source.data(f"{layer}/.keep", "") for layer in MEDALLION_LAYERS],
             prune=False,
             retain_on_delete=False,
+            log_group=deployment_logs,
         )
 
         CfnOutput(self, "DataLakeBucketName", value=bucket.bucket_name)
