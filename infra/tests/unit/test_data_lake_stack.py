@@ -1,11 +1,14 @@
 import json
+import shutil
 
 import aws_cdk as cdk
 import pytest
 from aws_cdk import assertions
 
+from infra import data_lake_stack
 from infra.data_lake_stack import (
     BRONZE_PREFIX,
+    BRONZE_TOURIST_CODE,
     CITY_LOCATION,
     MEDALLION_LAYERS,
     SOURCE_BUCKET_NAME,
@@ -392,3 +395,28 @@ def test_tourist_can_never_delete_objects(template):
 
 def test_tourist_function_name_is_exported(template):
     assert len(template.find_outputs("BronzeTouristFunctionName")) == 1
+
+
+# --- Lambda assets ---
+
+
+def _tourist_code_key(monkeypatch, code_dir) -> str:
+    monkeypatch.setattr(data_lake_stack, "BRONZE_TOURIST_CODE", code_dir)
+    stack = DataLakeStack(cdk.App(), STACK_NAME)
+    return _tourist_function(assertions.Template.from_stack(stack))["Properties"]["Code"]["S3Key"]
+
+
+def test_lambda_asset_ignores_python_bytecode(monkeypatch, tmp_path):
+    # Running tests regenerates __pycache__; it must not change the asset hash (spurious deploys).
+    code_dir = tmp_path / "bronze_tourist"
+    shutil.copytree(BRONZE_TOURIST_CODE, code_dir, ignore=shutil.ignore_patterns("__pycache__"))
+    clean = _tourist_code_key(monkeypatch, code_dir)
+
+    (code_dir / "__pycache__").mkdir()
+    (code_dir / "__pycache__" / "handler.cpython-312.pyc").write_bytes(b"bytecode")
+    (code_dir / "stray.pyc").write_bytes(b"bytecode")
+    assert _tourist_code_key(monkeypatch, code_dir) == clean
+
+    # Control: a real source change does change the hash.
+    (code_dir / "handler.py").write_text("# changed", encoding="utf-8")
+    assert _tourist_code_key(monkeypatch, code_dir) != clean
