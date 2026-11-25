@@ -13,7 +13,7 @@
 - [x] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user
 - [x] 10. `cdk diff` → deploy → invoke → Athena checks (with confirmation)
 - [x] 11. Docs in English (`DP-6: Update docs after silver transform`)
-- [ ] 12. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer
+- [x] 12. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer — PR #5 merged
 
 ---
 

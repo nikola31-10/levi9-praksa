@@ -1,0 +1,100 @@
+# DP-7: Silver tourist table and data quality checks
+
+**Role:** Data Engineer
+**Branch:** `feature/DP-7-silver-tourist-kvalitet` (from `develop`)
+**Depends on:** DP-5 (`bronze/tourist/` has 48 files), DP-6 (silver pollution/weather Lambda and Glue database)
+
+## Goal
+
+Move the tourist data into silver and add data quality checks, so that bad data does not travel further.
+
+## What to do
+
+- Turn the JSON files from `bronze/tourist/` into a table where one row = city + day and save it to
+  `silver/tourist/` with `wr.s3.to_parquet`, the same way as in DP-6.
+- For all three sources (pollution, weather, tourist) add checks for: empty values, values that make no
+  sense (e.g. a negative number of visitors) and duplicates.
+- Drop bad rows, and log how many rows came in, how many went out and how many were dropped.
+- Write a test with at least one deliberately bad row for each source.
+
+## Glossary
+
+- **Data quality:** checking that data makes sense before you use it.
+- **Log:** a record of what a program did. For a Lambda you see it in CloudWatch.
+- **CloudWatch:** the AWS service that stores the logs and metrics of services.
+
+## Known facts (checked before the plan)
+
+- **Tourist bronze** (`docs/data-profile.md` §1, §2, §4): `bronze/tourist/YYYY-MM-DD.json`, 48 files
+  (2022-03-30 – 2022-05-16), each the unchanged API response
+  `{"for_date": "YYYY-MM-DD", "info": [{"name": str, "estimated_no_people": int}, ...]}` with 5 cities
+  (`Beograd`, `Novi Sad`, `Iași`, `Kyiv`, `Lviv`). Today: no zeros, negatives, duplicates or empty values;
+  `for_date` always equals the file name date. Expected silver: 48 × 5 = **240 rows**.
+- **Pollution/weather silver** (DP-6, `src/silver_transform/`): today any bad value (empty, non-numeric)
+  **fails the whole run** — DP-7 changes this to "drop the row and count it". Duplicates are already removed
+  by `keep_latest_delivery` (2059 → 1031 and 2060 → 1031 rows) but not counted or logged.
+- **Gap found while reading the DP-6 code:** the `"None"` marker becomes null in **every** numeric column,
+  not only in `pm1_0`. A weather row with `temperature = "None"` would reach silver with a null temperature.
+- `pm1_0` is null in all 1031 rows (sensor never reports PM1.0) — a "no empty values" check must not drop
+  every pollution row because of it.
+
+## Proposed decisions (confirm before `/build`)
+
+1. **Drop vs. fail.** Row-level problems drop the row and are counted. Contract problems still fail the
+   run before anything is written: an empty bronze prefix, an unknown or completely missing column, and
+   **zero valid rows left** (never overwrite a silver table with nothing).
+2. **Drop vs. fix (control question).** Fix only when the correct value is known without guessing:
+   `"None"` → null in the nullable `pm1_0`, units (m/s → km/h), whitespace around a city name, identical
+   duplicates collapsed to one, weather duplicates resolved by the agreed "latest delivery" rule. Drop when
+   the true value is unknown: empty/missing required value, unparseable value, out-of-range value,
+   conflicting duplicates without an ordering rule (tourist).
+3. **Rules per source** (all ranges are inclusive and physically possible, not "typical for Lviv"):
+
+   | Source | Empty (dropped) | Makes no sense (dropped) | Duplicates |
+   |---|---|---|---|
+   | pollution | any column except `pm1_0` empty, missing or `"None"` | non-numeric; `pm*` < 0 or > 1000 µg/m³; latitude ∉ [-90, 90], longitude ∉ [-180, 180] | same `(location, time_nano)` → latest delivery kept (DP-6), the rest counted as `duplicate` |
+   | weather | any column empty, missing or `"None"` | non-numeric or non-integer where an int is expected; temperature/feels-like/dew point ∉ [-90, 60] °C; pressure ∉ [870, 1085] hPa; humidity, clouds ∉ [0, 100] %; wind_deg ∉ [0, 360]; wind speed/gust < 0; lat/lon as above | as pollution |
+   | tourist | `name` empty or missing, `estimated_no_people` missing/null | count not an integer (bool, float, text) or < 0; `for_date` not a valid `YYYY-MM-DD` or ≠ file name date | same `(city, date)`: identical → one kept; different counts → all of them dropped (no rule says which is right) |
+
+   A zero visitor count is allowed (a real count can be 0); only negatives make no sense.
+4. **Tourist silver schema:** `city` (string), `estimated_no_people` (bigint), `date` (partition, Glue `date`,
+   = `for_date`), table `nikola_lviv.tourist`, `silver/tourist/date=YYYY-MM-DD/*.parquet`. All 5 cities are
+   kept (silver = cleaned, not filtered; gold picks Lviv). Partitioned by `date` like DP-6, so the gold join
+   `pollution/weather.date = tourist.date` reads matching partitions.
+5. **A bad tourist file** (invalid JSON, not an object, no `info` list, over the 64 KiB cap) is skipped and
+   counted in `files_rejected` (its key is logged); it does not fail the run. Bad files are rare and the
+   others are still good.
+6. **Code layout:** same Lambda `SilverTransformFunction` (one manual invoke rebuilds all three tables), new
+   pure modules next to `transforms.py`: `quality.py` (shared checks + `QualityReport`) and `tourist.py`
+   (JSON → rows). `DATASETS` becomes `pollution,weather,tourist`; IAM adds read on `bronze/tourist/*` and
+   put/delete on `silver/tourist/*` only.
+7. **Logging:** one structured JSON line per dataset (searchable in CloudWatch Logs Insights), e.g.
+   `{"event": "silver_quality", "dataset": "weather", "rows_in": 2060, "rows_out": 1031, "rows_dropped": 1029,
+   "dropped": {"duplicate": 1029}, ...}` with `rows_in == rows_out + rows_dropped` always true. Counts and keys
+   only — row values are not logged. The handler also returns the same summary.
+8. **TDD order:** the bad-row tests for all three sources are written first and shown failing, then the checks.
+
+## Git and skills
+
+- Branch `feature/DP-7-silver-tourist-kvalitet`; commit messages in English, starting with `DP-7:`.
+- PR to `develop`; it is not merged until the mentor approves.
+- Cycle: `tasks/DP-7.md` → `/plan` → plan review → `/build` step by step (red → green for every check)
+  → `security-and-hardening` pass → `/agent-skills:review` (report ready to post as a PR comment) → PR.
+  On any unexpected error: `debugging-and-error-recovery`.
+- `cdk deploy` only with explicit confirmation, after `cdk diff` (stop on `[-]`/`[~]` of resources that are not ours).
+- The PR description includes the answer to the control question.
+
+**Control question:** When should a bad row be dropped, and when should it be fixed?
+
+## Acceptance criteria
+
+- [ ] `silver/tourist/` holds one row per city + day, written with `wr.s3.to_parquet(dataset=True,
+      partition_cols=["date"], database="nikola_lviv", table="tourist")`; Athena shows 240 rows, 48 dates, no
+      duplicate `(city, date)`.
+- [ ] Pollution, weather and tourist are checked for empty values, values that make no sense and duplicates;
+      bad rows are dropped, not written.
+- [ ] Every run logs, per dataset, rows in / rows out / rows dropped (by reason) in CloudWatch.
+- [ ] Tests contain at least one deliberately bad row for each source, written (and shown failing) before the checks.
+- [ ] Least-privilege IAM for the new tourist paths; `cdk diff` touches only our resources.
+- [ ] `ruff check`, `ruff format --check` and `pytest` pass.
+- [ ] Commit messages are `DP-7: ...`; the PR to `develop` is open with the review report and the control-question answer.

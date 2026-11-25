@@ -112,8 +112,8 @@ layer, with correct types and units.
 - [x] In Athena, `nikola_lviv.pollution` and `nikola_lviv.weather` have 1031 rows each, no duplicate
       `time_nano`, and the expected types.
 - [x] `ruff check`, `ruff format --check` and `pytest` pass.
-- [ ] Commit messages are `DP-6: ...`; the PR to `develop` is open with the review report and the control-question answer.
-      *(Ticked in the first commit of the next ticket, once the PR is open.)*
+- [x] Commit messages are `DP-6: ...`; the PR to `develop` is open with the review report and the control-question answer.
+      *(PR #5, merged into `develop`.)*
 
 ## Result
 
