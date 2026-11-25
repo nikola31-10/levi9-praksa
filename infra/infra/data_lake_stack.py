@@ -214,6 +214,8 @@ class DataLakeStack(Stack):
         # grant_put/grant_delete: in this versioned bucket DeleteObject* would include
         # DeleteObjectVersion (permanent erase), and the Put* legal hold/retention/tagging
         # actions are not needed.
+        # grant_read also gives s3:List* on the bucket, which the overwrite needs to list silver/
+        # before deleting; narrowing it later requires an explicit s3:ListBucket on silver/ too.
         for dataset in SILVER_DATASETS:
             bucket.grant_read(transform, f"{BRONZE_PREFIX}/{dataset}/*")
         transform.add_to_role_policy(

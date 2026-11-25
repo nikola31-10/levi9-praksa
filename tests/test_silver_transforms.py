@@ -191,7 +191,7 @@ def test_cast_rejects_unexpected_column():
 def test_cast_rejects_non_numeric_value():
     raw = _raw({**WEATHER_RAW, "weather_temperature": "warm"})
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="weather_temperature"):
         transforms.cast_weather(raw)
 
 
@@ -260,8 +260,8 @@ def test_add_time_columns_does_not_change_input():
 # --- keep_latest_delivery ----------------------------------------------------------------------
 
 LVIV = "1979 - Zelena 27, Lviv, Ukraine"
-HOUR_1 = 1648771620000000000  # 2022-04-01 00:07 UTC
-HOUR_2 = 1648775220000000000  # 2022-04-01 01:07 UTC
+HOUR_1 = pd.Timestamp("2022-04-01 00:07", tz="UTC").value
+HOUR_2 = pd.Timestamp("2022-04-01 01:07", tz="UTC").value
 
 
 def _delivery(location: str, time_nano: int, delivered: str, temperature: float) -> dict:

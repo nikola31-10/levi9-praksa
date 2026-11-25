@@ -260,6 +260,11 @@ Verified in Athena after the first run: `count(*) = count(DISTINCT time_nano) = 
 | `wind_speed_kmh`, `wind_gust_kmh` | double | `weather_windSpeed`, `windGust` | weather only; m/s × 3.6 |
 | `date` | date (partition) | `time_nano` | **Lviv local date** (`Europe/Kyiv`); matches tourist `for_date` |
 
-`time_date` (fixed UTC+2) is dropped. Any change in the bronze schema (missing/unexpected column,
-non-numeric value other than `"None"`) or an empty bronze prefix makes the run fail instead of writing a
-partial silver table.
+`time_date` (fixed UTC+2) is dropped. Any change in the bronze schema (a column missing or unexpected in
+any file, an empty or non-numeric value other than `"None"`) or an empty bronze prefix makes the run fail
+before anything is written.
+
+**Known limitations:** `mode="overwrite"` first deletes `silver/<dataset>/` and then writes, so a run that
+fails in between leaves the table empty or partial until the next run (silver is always rebuildable from
+bronze, and old versions remain in the versioned bucket). Runs must not overlap (no reserved concurrency
+yet), and every run leaves noncurrent versions behind (no lifecycle rule yet).

@@ -134,6 +134,39 @@ def test_registers_glue_table_with_date_partition(aws):
     assert "date" not in columns
 
 
+def _glue_partitions(table: str) -> list[list[str]]:
+    partitions = boto3.client("glue", region_name=REGION).get_partitions(
+        DatabaseName=DATABASE, TableName=table
+    )["Partitions"]
+    return sorted(p["Values"] for p in partitions)
+
+
+def test_registers_partitions_so_athena_needs_no_repair(aws):
+    _bronze_weather(aws)
+
+    _run(aws, "weather")
+
+    assert _glue_partitions("weather") == [["2022-04-01"], ["2022-04-02"]]
+
+
+def test_rerun_drops_partitions_that_left_bronze(aws):
+    # Run 1 sees two Lviv days; run 2 only one. A stale date=2022-04-02 must not survive in S3
+    # or in Glue (that would happen with mode="append" or "overwrite_partitions").
+    _bronze_weather(aws)
+    _run(aws, "weather")
+    late_key = next(
+        key
+        for key in silver.list_keys(aws, BUCKET, "bronze/weather/")
+        if "2022-04-01-21-20-43" in key
+    )
+    aws.delete_object(Bucket=BUCKET, Key=late_key)
+
+    _run(aws, "weather")
+
+    assert {key.split("/")[2] for key in _silver_keys(aws, "weather")} == {"date=2022-04-01"}
+    assert _glue_partitions("weather") == [["2022-04-01"]]
+
+
 def test_returns_summary_counts(aws):
     _bronze_weather(aws)
 
