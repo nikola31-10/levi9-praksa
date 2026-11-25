@@ -1,4 +1,23 @@
-# DP-5 todo (detalji u `tasks/plan.md`)
+# DP-6 todo (details in `tasks/plan.md`)
+
+- [x] 1. Dev dependencies pinned to the pandas layer `:32` (`DP-6: Add pandas dev dependencies matching the Lambda layer`)
+- [x] 2. `ms_to_kmh` — red → green (`DP-6: Add wind speed conversion to km/h`)
+- [x] 3. `parse_delivery_time` — red → green (`DP-6: Parse Firehose delivery time from file names`)
+- [x] 4. `cast_pollution` / `cast_weather` — red → green (`DP-6: Cast bronze columns to typed silver schema`)
+- [x] 5. `add_time_columns` — red → green (`DP-6: Add ISO 8601 time and Lviv local date columns`)
+- [x] 6. `keep_latest_delivery` — red → green (`DP-6: Remove duplicate measurements keeping the latest delivery`)
+- [x] 7. `to_silver` — red → green (`DP-6: Compose silver transformation`)
+- [x] Checkpoint A: suite green, sample output shown to the user
+- [x] 8. Handler I/O with moto S3 + Glue — red → green (`DP-6: Add silver transform Lambda handler`)
+- [x] 9. CDK: Glue DB, layer, Lambda, IAM — red → green (`DP-6: Add silver transform Lambda to data lake stack`)
+- [x] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user
+- [x] 10. `cdk diff` → deploy → invoke → Athena checks (with confirmation)
+- [x] 11. Docs in English (`DP-6: Update docs after silver transform`)
+- [ ] 12. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer
+
+---
+
+# DP-5 todo (archive)
 
 - [x] 1. Handler — uspešan put, validacija datuma, preskakanje (`DP-5: Add bronze tourist Lambda handler`)
 - [x] 2. Retry sa backoff-om + token se ne loguje (`DP-5: Add retry with backoff to tourist API calls`)
@@ -9,4 +28,4 @@
 - [x] 5. `cdk diff` → deploy → invoke za 2022-04-01 (uz potvrdu)
 - [x] 6. Backfill 48 datuma (uz potvrdu)
 - [x] 7. Dokumentacija (`DP-5: Update docs after bronze tourist ingest`)
-- [ ] 8. `/agent-skills:review`, push, PR ka `develop` (uz potvrdu) — review ✅, redeploy ✅, PR u toku
+- [x] 8. `/agent-skills:review`, push, PR ka `develop` (uz potvrdu) — review ✅, redeploy ✅, PR #4 spojen

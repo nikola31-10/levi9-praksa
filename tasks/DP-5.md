@@ -81,8 +81,7 @@ svaki dan.
 - [x] Neuspeli poziv se ponavlja još 2–3 puta pre prijave greške.
 - [x] Backfill je pokrenut za svih 48 jedinstvenih datuma iz `pollution` podataka i u `bronze/tourist/` postoji 48 fajlova.
 - [x] Testovi (`moto` + mockovan API) pokrivaju uspeh i grešku, broj pokušaja i odsustvo tokena u logovima; `ruff check`, `ruff format --check` i `pytest` prolaze.
-- [ ] Commit poruke u formatu `DP-5: ...`, PR otvoren ka `develop`. *(Svi commitovi su `DP-5: ...`; stavka se
-  štiklira pošto je PR otvoren — kao kod DP-4, u prvom commitu sledećeg tiketa.)*
+- [x] Commit poruke u formatu `DP-5: ...`, PR otvoren ka `develop`. *(PR #4, spojen u `develop`.)*
 
 ## Rezultat
 

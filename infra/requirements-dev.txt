@@ -1,3 +1,10 @@
 pytest==8.4.2
 ruff==0.14.5
-moto[s3,secretsmanager]==5.2.6
+moto[s3,secretsmanager,glue]==5.2.6
+# Same versions as the AWS SDK for pandas Lambda layer AWSSDKPandas-Python312:32 (eu-north-1),
+# so the tests run against the libraries the silver Lambda gets at runtime. The layer provides
+# them in AWS; they are never packaged into a Lambda asset.
+awswrangler==3.18.0
+pandas==3.1.0
+pyarrow==24.0.0
+numpy==2.5.4

@@ -2,98 +2,123 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Projekat
+## Project
 
-Data engineering pipeline na AWS-u (Levi9 praksa 2026) za grad **Lviv**: pollution i weather
-merenja iz S3 se spajaju sa Tourist estimation API-jem kroz medallion slojeve
+Data engineering pipeline on AWS (Levi9 internship 2026) for the city of **Lviv**: pollution and weather
+measurements from S3 are combined with the Tourist estimation API through the medallion layers
 `bronze/` → `silver/` → `gold/`.
 
-| Stavka | Vrednost |
+| Item | Value |
 |---|---|
-| Grad / lokacija u S3 | Lviv / `1979 - Zelena 27, Lviv, Ukraine` |
-| Radni region | `eu-north-1` |
-| Izvorni bucket | `levi9-praksa-2026-data` (`pollution/`, `weather/`) — **samo čitanje** |
+| City / S3 location | Lviv / `1979 - Zelena 27, Lviv, Ukraine` |
+| Working region | `eu-north-1` |
+| Source bucket | `levi9-praksa-2026-data` (`pollution/`, `weather/`) — **read-only** |
 | Tourist API token | Secrets Manager `tourist_estimate_token` (`eu-north-1`) |
-| Stack | Python 3.12, boto3, AWS CDK (Python), pytest, ruff |
+| Glue database (silver tables) | `nikola_lviv` (tables `pollution`, `weather`; queryable in Athena) |
+| Stack | Python 3.12, boto3, AWS SDK for pandas (awswrangler), AWS CDK (Python), pytest, ruff |
 
-Pre rada sa podacima pročitati `docs/data-profile.md` (šeme, vremenske zone, duplikati, rupe,
-predlog JOIN-a). Specifikacija tekućeg zadatka je u `tasks/DP-<broj>.md`.
+Before working with the data, read `docs/data-profile.md` (schemas, time zones, duplicates, gaps,
+silver schema, proposed JOIN). The spec of the current task is in `tasks/DP-<number>.md`.
 
-## Struktura
+## Structure
 
-- `src/` — Python kod pipeline-a:
-  - `download_sample.py` — uzorak iz S3 + Tourist API sa retry-jem;
-  - `bronze_ingest/handler.py` — Lambda koja kopira Lviv `pollution/` i `weather/` fajlove u
-    `bronze/<folder>/<lokacija>/<DD-MM-YYYY>/<fajl>` i preskače postojeće (konfiguracija kroz env varijable);
-  - `bronze_tourist/handler.py` — Lambda koja za event `{"date": "YYYY-MM-DD"}` poziva Tourist API
-    (token iz Secrets Manager-a, retry 4×, bez praćenja redirect-a) i snima sirov odgovor u
-    `bronze/tourist/YYYY-MM-DD.json`; postojeći fajl preskače osim uz `"overwrite": true`;
-  - `backfill_tourist.py` — poziva tourist Lambdu za svaki datum iz `bronze/pollution/`
-    (podrazumevano dry run, `--run` za izvršavanje).
-- `tests/` — moto testovi za kod iz `src/`.
-- `infra/` — CDK aplikacija: stack `NikolaDataLakeStack` (`infra/infra/data_lake_stack.py`) sa S3
-  data lake bucket-om (`bronze/`, `silver/`, `gold/`), bronze ingest i bronze tourist Lambdom;
-  testovi u `infra/tests/unit/`.
-- `pyproject.toml` (koren) — ruff i pytest konfiguracija; jedan `.venv/` u korenu repoa.
-- `docs/` — dokumentacija o podacima; `tasks/` — specifikacije zadataka.
-- `data/` — lokalni keš preuzetih podataka, van gita.
+- `src/` — pipeline code:
+  - `download_sample.py` — sample from S3 + Tourist API with retry;
+  - `bronze_ingest/handler.py` — Lambda that copies the Lviv `pollution/` and `weather/` files to
+    `bronze/<folder>/<location>/<DD-MM-YYYY>/<file>` and skips existing ones (config via env variables);
+  - `bronze_tourist/handler.py` — Lambda that, for the event `{"date": "YYYY-MM-DD"}`, calls the Tourist API
+    (token from Secrets Manager, 4 attempts, no redirect following) and stores the raw response as
+    `bronze/tourist/YYYY-MM-DD.json`; an existing file is skipped unless `"overwrite": true`;
+  - `backfill_tourist.py` — invokes the tourist Lambda for every date in `bronze/pollution/`
+    (dry run by default, `--run` to execute);
+  - `silver_transform/` — Lambda that rebuilds `silver/pollution/` and `silver/weather/` from bronze:
+    `transforms.py` holds the pure, unit-tested transformations (types, ISO 8601 time, m/s → km/h,
+    latest-delivery dedup, Lviv local `date`); `handler.py` does the I/O and writes Parquet partitioned by
+    `date` with `wr.s3.to_parquet(dataset=True, mode="overwrite", database=..., table=...)`, which also
+    registers the Glue table. pandas/awswrangler come from the official AWS SDK for pandas layer
+    (`AWSSDKPandas-Python312:32`), never from the asset. In Lambda the handler imports its sibling as
+    `transforms`, so `pyproject.toml` puts `src/silver_transform` on the pytest path.
+- `tests/` — tests for the code in `src/` (unit tests for pure functions, moto for S3/Secrets Manager/Glue).
+- `infra/` — CDK app: stack `NikolaDataLakeStack` (`infra/infra/data_lake_stack.py`) with the S3
+  data lake bucket (`bronze/`, `silver/`, `gold/`), the Glue database, and the bronze ingest, bronze tourist
+  and silver transform Lambdas; tests in `infra/tests/unit/`.
+- `pyproject.toml` (root) — ruff and pytest configuration; a single `.venv/` in the repo root.
+- `infra/requirements-dev.txt` pins awswrangler/pandas/pyarrow/numpy to the versions inside the pandas
+  layer; update both together.
+- `docs/` — data documentation; `tasks/` — task specs, `plan.md` and `todo.md` of the current ticket.
+- `data/` — local cache of downloaded data, not in git.
 
-## Komande
+## Commands
 
 ```bash
-python -m venv .venv                    # jednom, u korenu repoa
+python -m venv .venv                    # once, in the repo root
 .venv\Scripts\activate                  # Windows (PowerShell); Linux/macOS: source .venv/bin/activate
 pip install -r infra/requirements.txt -r infra/requirements-dev.txt
-pytest                                  # svi testovi (iz korena)
-pytest infra/tests/unit/test_data_lake_stack.py::test_name   # jedan test
-ruff check .                            # lint (--fix za automatske ispravke)
-ruff format .                           # formatiranje (--check u proveri)
+pytest                                  # all tests (from the root)
+pytest infra/tests/unit/test_data_lake_stack.py::test_name   # a single test
+ruff check .                            # lint (--fix for automatic fixes)
+ruff format .                           # formatting (--check in CI-style checks)
 $env:AWS_PROFILE = "nikola"             # PowerShell; bash: export AWS_PROFILE=nikola
-cdk synth                               # iz infra/ (PowerShell; u Git Bash-u activate pokvari PATH)
-cdk diff                                # iz infra/ — obavezno pre deploy/destroy
-cdk deploy NikolaDataLakeStack          # iz infra/
-cdk destroy NikolaDataLakeStack         # iz infra/
+aws sso login --profile nikola          # when the SSO token has expired
+cdk synth                               # from infra/ (PowerShell; in Git Bash activate breaks PATH)
+cdk diff                                # from infra/ — mandatory before deploy/destroy
+cdk deploy NikolaDataLakeStack          # from infra/
+cdk destroy NikolaDataLakeStack         # from infra/
 python src/download_sample.py [-n 10] [--date 2022-04-01]
-# Ručno pokretanje bronze ingest Lambde (ime funkcije = output BronzeIngestFunctionName stack-a);
-# prvo pokretanje traje ~6 min, zato --cli-read-timeout 0
+# Manual run of the bronze ingest Lambda (function name = stack output BronzeIngestFunctionName);
+# the first run takes ~6 min, hence --cli-read-timeout 0
 aws cloudformation describe-stacks --stack-name NikolaDataLakeStack --query "Stacks[0].Outputs"
 aws lambda invoke --function-name <BronzeIngestFunctionName> --cli-read-timeout 0 out.json
-# Tourist Lambda za jedan datum (output BronzeTouristFunctionName), pa backfill svih pollution datuma
+# Tourist Lambda for one date (output BronzeTouristFunctionName), then backfill all pollution dates
 aws lambda invoke --function-name <BronzeTouristFunctionName> --cli-binary-format raw-in-base64-out --payload '{"date":"2022-04-01"}' out.json
-python src/backfill_tourist.py          # dry run: lista datuma
-python src/backfill_tourist.py --run    # poziva Lambdu po datumu; postojeći fajlovi se preskaču
+python src/backfill_tourist.py          # dry run: list of dates
+python src/backfill_tourist.py --run    # invokes the Lambda per date; existing files are skipped
+# Silver: rebuild both tables (~1 min, idempotent), then query them in Athena (database nikola_lviv);
+# Athena query results go to s3://<DataLakeBucketName>/athena-results/ (outside the medallion prefixes)
+aws lambda invoke --function-name <SilverTransformFunctionName> --cli-read-timeout 0 out.json
 ```
 
-Pre commita moraju proći `ruff check .`, `ruff format --check .` i `pytest`.
+`ruff check .`, `ruff format --check .` and `pytest` must pass before every commit.
 
-## Stroga pravila
+## Strict rules
 
-**Tajne**
-- Nikada ne hardkodovati tajne, ključeve, tokene ni AWS account ID u kod, konfiguraciju, testove
-  ili dokumentaciju. Ne commitovati `.env` ni fajlove sa kredencijalima.
-- AWS pristup isključivo preko profila/SSO (`AWS_PROFILE`); u CDK-u account iz `CDK_DEFAULT_ACCOUNT`.
-- Tourist API token se čita iz Secrets Manager-a u runtime-u i ne ispisuje se u logove.
+**Secrets**
+- Never hardcode secrets, keys, tokens or the AWS account ID in code, configuration, tests or
+  documentation. Never commit `.env` or credential files.
+- AWS access only through a profile/SSO (`AWS_PROFILE`); in CDK the account comes from `CDK_DEFAULT_ACCOUNT`,
+  and IAM ARNs use `${AWS::AccountId}`.
+- The Tourist API token is read from Secrets Manager at runtime and never written to logs.
 
 **AWS**
-- U izvorni bucket `levi9-praksa-2026-data` se nikad ne piše niti se iz njega briše.
-- `cdk deploy` i `cdk destroy` pokretati tek uz potvrdu korisnika.
-- AWS nalog je **deljen sa drugim praktikantima** (npr. tuđi `DataLakeStack`, `StorageStack`,
-  `TouristApiStack`). Naši stack-ovi imaju prefiks `Nikola`; pre deploy-a/destroy-a pokrenuti
-  `cdk diff` i stati ako diff menja ili briše (`[-]`/`[~]`) resurse koji nisu naši.
+- Never write to or delete from the source bucket `levi9-praksa-2026-data`.
+- Run `cdk deploy` and `cdk destroy` only after the user confirms.
+- The AWS account is **shared with other interns** (e.g. their `DataLakeStack`, `StorageStack`,
+  `TouristApiStack`, Glue databases `dp_*`, `levi9_*`, `silver`). Our stacks are prefixed `Nikola` and our
+  Glue database is `nikola_lviv`; before deploy/destroy run `cdk diff` and stop if the diff changes or
+  deletes (`[-]`/`[~]`) resources that are not ours.
+- IAM is least privilege per Lambda: only the prefixes/Glue database it needs, explicit actions
+  (no `glue:*`; plain `s3:PutObject`/`s3:DeleteObject` where `grant_put`/`grant_delete` would be wider).
 
-**Git**
-- Grane: `feature/DP-<broj>-<opis>`, uvek iz ažurnog `develop`; PR se otvara ka `develop`.
-- `main` se ne dira do DP-14 (finalni merge) — bez grana, PR-ova ni push-a ka `main` pre toga.
-- Commit poruke na engleskom, uvek počinju sa `DP-<broj>:` (npr. `DP-3: Add CDK data lake stack`).
+**Git and reviews**
+- Branches: `feature/DP-<number>-<description>`, always from an up-to-date `develop`; PRs target `develop`
+  and are merged only after the mentor approves.
+- `main` is not touched until DP-14 (final merge) — no branches, PRs or pushes to `main` before that.
+- Commit messages in English, always starting with `DP-<number>:` (e.g. `DP-3: Add CDK data lake stack`).
+- Everything in the repository is in English: code, comments, docs, PR titles and descriptions.
+- Workflow per ticket: `tasks/DP-<n>.md` → `/plan` → plan review → `/build` step by step (TDD red → green
+  for logic) → `/agent-skills:review` with a security-and-hardening pass → PR. The first commit of a
+  ticket ticks the previous ticket's PR item in `tasks/DP-<n-1>.md` and `tasks/todo.md`.
+- Every review produces a clean report that can be posted as a PR comment; every PR description includes
+  an answer to the ticket's control question, in our own words.
 
-## Zamke u podacima (detalji u `docs/data-profile.md`)
+## Data pitfalls (details in `docs/data-profile.md`)
 
-- S3 fajlovi nemaju ekstenziju, ali su CSV (header + tačno 1 red).
-- Folder dana je `DD-MM-YYYY` (leksikografski ≠ hronološki); API traži `YYYY-MM-DD`.
-- Izvor istine za vreme je `time_nano` (UTC); `time_date` je fiksni UTC+2, a ne lokalno vreme
-  Lavova (`Europe/Kyiv`, UTC+3).
-- Svaki sat stiže u dva fajla: pollution duplikati su identični, weather se razlikuju — zadržati
-  poslednju isporuku (timestamp iz imena fajla).
-- `measurement_pm10Atmo` je string `"None"`; pollution vrednosti su konstantne.
-- Tourist API nasumično vraća `503` → retry sa backoff-om je obavezan.
-- Windows konzola: forsirati UTF-8 ispis (naziv grada `Iași`).
+- S3 files have no extension but are CSV (header + exactly 1 row).
+- The day folder is `DD-MM-YYYY` (lexicographic ≠ chronological); the API expects `YYYY-MM-DD`.
+- The source of truth for time is `time_nano` (UTC); `time_date` is a fixed UTC+2, not Lviv local time
+  (`Europe/Kyiv`, UTC+3 in summer). Silver drops `time_date`; its `date` partition is the Lviv local date.
+- Every hour arrives in two files: pollution duplicates are identical, weather ones differ — keep the
+  latest delivery (timestamp from the file name).
+- `measurement_pm10Atmo` is the string `"None"` (PM1.0, Plantower naming); pollution values are constant.
+- The Tourist API randomly returns `503` → retry with backoff is mandatory.
+- Windows console: force UTF-8 output (city name `Iași`).

@@ -1,185 +1,124 @@
-# DP-5 plan: Bronze tourist Lambda (Tourist estimation API)
+# DP-6 plan: Silver pollution and weather (pandas layer, Parquet, Glue)
 
-Source spec: `tasks/DP-5.md` (sve predložene odluke 1–10 potvrđene). Lista zadataka: `tasks/todo.md`.
+Source spec: `tasks/DP-6.md` (decisions 1–9 confirmed by the user). Task list: `tasks/todo.md`.
+The DP-5 plan is in git history (`git show 57fdc34:tasks/plan.md`).
 
-## Kontekst
+## Context
 
-Grana `feature/DP-5-bronze-tourist` iz ažurnog `develop`; prvi commit
-`DP-5: Add DP-5 task spec and close DP-4 PR checklist` je urađen.
+**Goal:** a Lambda in `NikolaDataLakeStack` that reads all Lviv files from `bronze/pollution/` and
+`bronze/weather/`, cleans them with small pure functions, and writes `silver/<dataset>/date=YYYY-MM-DD/*.parquet`
+with `wr.s3.to_parquet(dataset=True, partition_cols=["date"], database="nikola_lviv", table=<dataset>)`.
 
-**Cilj:** nova Lambda u `NikolaDataLakeStack` koja za event `{"date": "YYYY-MM-DD"}` poziva Tourist API sa
-`Authorization: Bearer <token>` (token iz Secrets Manager-a u runtime-u) i snima sirov odgovor u
-`bronze/tourist/YYYY-MM-DD.json`; backfill za 48 datuma iz `bronze/pollution/`.
+**Starting point:** the DP-4/DP-5 patterns: one package per Lambda in `src/<name>/` (`handler="handler.handler"`,
+asset = the folder, `ASSET_EXCLUDE`), own log group per Lambda, moto fixtures with fake credentials,
+CDK tests with `assertions.Template`.
 
-**Polazno stanje:** obrazac iz DP-4 — paket po Lambdi u `src/<ime>/handler.py` (asset = ceo folder,
-`handler="handler.handler"`), moto fixture sa lažnim kredencijalima u `tests/`, CDK testovi preko
-`assertions.Template` u `infra/tests/unit/test_data_lake_stack.py`, sopstveni log group po Lambdi.
-`src/download_sample.py` ima referentni poziv API-ja (`urlencode({'date': ...})`, retry na 5xx).
+## Dependency graph
 
-## Arhitektonske odluke
+```
+dev deps pinned to layer :32 (awswrangler, pandas, pyarrow, numpy, moto[glue])
+        │
+        ├── transforms.py (pure)                       ← unit tests, red → green per function
+        │     ms_to_kmh · parse_delivery_time · cast_pollution / cast_weather
+        │     add_time_columns (UTC ts, ISO 8601, Lviv local date) · keep_latest_delivery
+        │     to_silver (composition)
+        │
+        ├── handler.py (I/O)                           ← moto S3 + Glue integration test
+        │     list + parallel get of bronze CSVs → transforms → wr.s3.to_parquet (+ Glue)
+        │
+        └── data_lake_stack.py                         ← CDK assertion tests
+              Glue DB nikola_lviv · layer ARN · Lambda · least-privilege IAM · output
+                    │
+                    └── cdk diff → deploy (confirm) → invoke → Athena checks → docs → review → PR
+```
 
-- **Paket `src/bronze_tourist/`** (`__init__.py`, `handler.py`) — zaseban asset, ne deli kod sa
-  `download_sample.py` (skripta ostaje alat za lokalno profilisanje, bez boto3 runtime zavisnosti u Lambdi).
-- **Funkcije u handleru** (čiste, sa ubrizganim klijentima radi testova):
-  - `parse_date(value) -> str` — `strptime("%Y-%m-%d")`, vraća normalizovan string; inače `ValueError`
-    (bez poziva tajne/API-ja).
-  - `get_token(secrets, secret_id) -> str` — `GetSecretValue(...)["SecretString"].strip()`; vrednost se
-    nigde ne loguje i ne ulazi u poruke izuzetaka.
-  - `fetch_estimate(date, token, *, url, attempts=4, timeout=10, sleep=time.sleep) -> bytes` —
-    `urllib.request.urlopen`; retry za `HTTPError` ≥ 500, `URLError`, `TimeoutError`; backoff 1/2/4 s;
-    `4xx` odmah `TouristApiError(status, body)`; posle 4. neuspeha `TouristApiError`. Log po pokušaju:
-    samo datum, broj pokušaja i status — nikad headeri ni `Request` objekat.
-  - `validate(body, date)` — `json.loads`, `for_date == date`, `info` je lista; inače `TouristApiError`.
-  - `ingest_date(s3, secrets, *, date, bucket, bronze_prefix, url, secret_id, overwrite=False) -> dict` —
-    ako `bronze/tourist/<date>.json` postoji i nije `overwrite` → `{"status": "skipped"}` (tajna i API se
-    ne pozivaju); inače token → fetch → validate → `put_object` sa **originalnim bajtovima**,
-    `ContentType="application/json"` → `{"status": "written"}`.
-  - `handler(event, context)` — čita env (`os.environ[...]`, fail-fast), kreira klijente, poziva `ingest_date`.
-- **Bez keširanja tokena** između poziva (48 poziva je zanemarljivo; manje stanja = jednostavnije testove).
-- **Timeout:** HTTP 10 s po pokušaju → najgori slučaj 4×10 + 7 s backoff ≈ 47 s; Lambda timeout 90 s,
-  128 MB.
-- **CDK:** `secretsmanager.Secret.from_secret_name_v2(..., "tourist_estimate_token")` + `grant_read`
-  (GetSecretValue/DescribeSecret samo na `tourist_estimate_token-??????`); `bucket.grant_read` +
-  `grant_put` na `bronze/tourist/*` (`grant_read` uključuje `s3:List*` pa `head_object` vraća 404, ne 403).
-  Env: `TARGET_BUCKET`, `BRONZE_PREFIX`, `TOURIST_API_URL`, `TOURIST_SECRET_NAME`. Output
-  `BronzeTouristFunctionName`. Stack je u `eu-north-1`, kao i tajna.
-- **Backfill skripta `src/backfill_tourist.py`:** bucket i ime funkcije iz outputa stack-a
-  (`describe-stacks`), datumi = jedinstveni `DD-MM-YYYY` folderi pod `bronze/pollution/<lok>/`
-  (`list_objects_v2` sa `Delimiter="/"`) → `YYYY-MM-DD`, sortirani hronološki. Podrazumevano dry-run;
-  `--run` sinhrono poziva Lambdu po datumu (`InvocationType="RequestResponse"`), `FunctionError` broji
-  kao `failed` i nastavlja; na kraju sažetak `written/skipped/failed` i exit code ≠ 0 ako ima grešaka.
-  Lokacija je CLI argument sa podrazumevanom vrednošću (Lviv).
+## Architecture decisions
 
-## Koraci
+- **Module layout:** `src/silver_transform/transforms.py` (pure, pandas only, no boto3/awswrangler import)
+  and `src/silver_transform/handler.py` (boto3 + awswrangler). In Lambda the asset root is the folder, so the
+  handler does `import transforms`; for tests, `pyproject.toml` adds `src/silver_transform` to `pythonpath`
+  (tests import `transforms` and `silver_transform.handler`). Ruff isort first-party gets both names.
+- **Pure functions (`transforms.py`):**
+  - `ms_to_kmh(speed: pd.Series) -> pd.Series` — `× 3.6`, NaN stays NaN.
+  - `parse_delivery_time(key: str) -> pd.Timestamp` — UTC timestamp from `...-firehose-2-YYYY-MM-DD-HH-MM-SS-<uuid>`;
+    `ValueError` for a name without it (fail loudly instead of silently mis-ordering duplicates).
+  - `cast_pollution(raw) / cast_weather(raw) -> DataFrame` — rename to the snake_case schema from decision 1,
+    cast dtypes (`"None"` → NaN via `pd.to_numeric(errors="raise")` after mapping `"None"`), convert wind
+    columns with `ms_to_kmh`; unknown/missing columns raise (schema drift must not pass silently).
+  - `add_time_columns(df) -> DataFrame` — from `time_nano`: `measured_at` (tz-aware UTC),
+    `measured_at_iso` (`%Y-%m-%dT%H:%M:%SZ`), `date` (Lviv local date via `tz_convert("Europe/Kyiv")`).
+  - `keep_latest_delivery(df) -> DataFrame` — sort by `delivered_at`, `drop_duplicates(["location", "time_nano"],
+    keep="last")`, drop `delivered_at`, stable order by `time_nano`, fresh index.
+  - `to_silver(raw, dataset) -> DataFrame` — cast → time columns → dedup; fixed output column order.
+  Inputs are never mutated (tests check this).
+- **Handler:** lists `bronze/<dataset>/<location>/` (paginated), reads objects with a `ThreadPoolExecutor`
+  (16 workers; ~2 060 tiny GETs) via boto3 and `pd.read_csv(dtype=str, keep_default_na=False)` (raw text in,
+  so all typing happens in tested pure code), adds `delivered_at` from the key, then calls `to_silver` and
+  `wr.s3.to_parquet(df, path=f"s3://{bucket}/silver/{dataset}/", dataset=True, mode="overwrite",
+  partition_cols=["date"], database=..., table=dataset, dtype={"date": "date"})`. Returns
+  `{dataset: {"files": n, "rows": m, "partitions": k}}` and logs the same. An empty bronze prefix raises
+  (overwriting silver with nothing must not happen silently).
+- **CDK:**
+  - `glue.CfnDatabase` `nikola_lviv` (`catalog_id=Aws.ACCOUNT_ID`, no hard-coded account), removed by `cdk destroy`.
+  - `lambda_.LayerVersion.from_layer_version_arn(..., AWS_SDK_PANDAS_LAYER_ARN)` — ARN constant with a comment
+    (AWS-owned publisher account, version 32 = awswrangler 3.18.0).
+  - Lambda: Python 3.12 x86_64, 1024 MB, 5 min, own log group, env from decision 7, output `SilverTransformFunctionName`.
+  - IAM: `bucket.grant_read` on `bronze/pollution/*` and `bronze/weather/*` (List is needed for the paginator);
+    `grant_read_write` + `grant_delete` on `silver/pollution/*` and `silver/weather/*`; one policy statement with
+    the Glue actions awswrangler needs (`GetDatabase`, `GetTable`, `CreateTable`, `UpdateTable`, `DeleteTable`,
+    `GetPartition(s)`, `BatchCreatePartition`, `CreatePartition`, `BatchDeletePartition`, `DeletePartition`,
+    `UpdatePartition`, `BatchGetPartition`) on `catalog`, `database/nikola_lviv`, `table/nikola_lviv/*`.
+    The exact set is confirmed by the moto test and the first real run; anything missing is added
+    explicitly (no `glue:*`).
+- **Athena checks after deploy** (read-only queries; results go to `s3://<data-lake>/athena-results/`, outside
+  the medallion prefixes): row counts (1031/1031), `count(DISTINCT time_nano)`, `count(DISTINCT date)` (48),
+  `DESCRIBE` types, and one weather row compared by hand with bronze (×3.6).
 
-Svaki korak: `ruff check .`, `ruff format --check .`, `pytest` zeleni → jedan commit `DP-5: ...`.
-TDD: testovi pre implementacije u koracima 1–4.
+## Risks and unknowns
 
-### 1. Handler — uspešan put (M) — ✅ urađeno
-- `infra/requirements-dev.txt`: `moto[s3,secretsmanager]==5.2.6`; `pyproject.toml`: isort
-  `known-first-party += ["bronze_tourist", "backfill_tourist"]`.
-- `tests/test_bronze_tourist.py`: fixture (moto S3 + Secrets Manager, lažni kredencijali, tajna sa
-  test-tokenom), lažni `urlopen` koji beleži zahteve. Testovi: upis na `bronze/tourist/2022-04-01.json`
-  sa identičnim bajtovima i `ContentType`; URL ima `?date=2022-04-01`; header `Bearer <test-token>`;
-  postojeći fajl se preskače bez poziva API-ja; `overwrite=True` prepisuje; nevalidan datum
-  (`01-04-2022`, `2022-13-01`, `""`, nedostaje) → `ValueError` bez poziva API-ja; odgovor sa pogrešnim
-  `for_date` / ne-JSON → greška, ništa upisano; `handler` čita env, bez env → `KeyError`.
-- Implementacija: sve funkcije iz odluka osim retry petlje (jedan pokušaj).
-- Commit: `DP-5: Add bronze tourist Lambda handler`
+| Risk | Mitigation |
+|---|---|
+| Local pandas/pyarrow differ from the layer → green tests, broken Lambda | Read the versions from the layer zip (`get-layer-version-by-arn`, read-only) and pin them in step 1 |
+| moto Glue does not support every call awswrangler makes | Step 8 shows it early; fallback: assert the S3 Parquet output with moto and inject the catalog write, verify the catalog in the real run |
+| `Europe/Kyiv` unknown to the tz database in the layer | A unit test locally; first real run checks `date` values (fallback `Europe/Kiev`) |
+| Missing Glue IAM action → `AccessDenied` in the first run | Debug with `debugging-and-error-recovery`, add the action + a CDK test, redeploy |
+| `mode="overwrite"` deletes silver objects | Path is built only from fixed `silver/<dataset>/` prefixes; IAM delete limited to those prefixes |
+| Shared account | Glue DB and stack prefixed `Nikola`/`nikola_`; `cdk diff` before deploy |
 
-### 2. Retry i zaštita tokena (S) — ✅ urađeno
-- Testovi: `503, 503, 200` → upisano, 3 poziva, `sleep` pozvan sa `[1, 2]`; stalni `503` → `TouristApiError`,
-  tačno 4 poziva, ništa upisano; `URLError`/timeout se ponavlja; `400` → 1 poziv, bez retry-ja;
-  token se ne pojavljuje u `caplog.text` (nivo DEBUG, uklj. `botocore`/`urllib3` logere) ni u `str(exc)`/`repr`.
-- Implementacija: retry petlja sa backoff-om, `TouristApiError`.
-- Commit: `DP-5: Add retry with backoff to tourist API calls`
-- **Nalaz iz testa:** `botocore.parsers` na DEBUG nivou loguje sirovo telo `GetSecretValue` odgovora
-  (token) → handler fiksira `botocore` logger na INFO.
+## Steps
 
-### Checkpoint A — handler
-- [x] `pytest` zelen, svi slučajevi iz spec-a pokriveni testovima.
+Every step: `ruff check .`, `ruff format --check .`, `pytest` green → one `DP-6: ...` commit.
+Steps 2–8 are strict TDD: show the failing run (red) and then the passing run (green).
 
-### 3. Lambda u CDK stack-u (S/M) — ✅ urađeno
-- Testovi u `test_data_lake_stack.py`: druga funkcija `python3.12`, timeout 90, env tačno 4 ključa iz
-  konstanti (nijedan ne sadrži `TOKEN` vrednost; šablon nema `{{resolve:secretsmanager`); IAM:
-  `secretsmanager:GetSecretValue` samo na ARN tajne `tourist_estimate_token-??????`, `s3:PutObject` samo na
-  `bronze/tourist/*`, bez `Delete*`; nema pristupa izvornom bucketu; sopstveni log group (1 nedelja,
-  `Delete`); `CfnOutput BronzeTouristFunctionName`. Postojeće helper funkcije (`_ingest_function`)
-  prilagoditi ako traže „jedinu“ funkciju.
-- Implementacija: konstante `TOURIST_API_URL`, `TOURIST_SECRET_NAME`, `TOURIST_PREFIX = "bronze/tourist"`,
-  metoda `_add_bronze_tourist(bucket)`.
-- **Provera:** `cdk synth` (iz `infra/`) bez upozorenja; ARN tajne koristi `${AWS::AccountId}`, a ne
-  konkretan account. (Ceo šablon ne može biti bez account ID-ja: kad stack ima `env`, CDK ga upisuje u
-  ime svog asset bucketa `cdk-hnb659fds-assets-<account>-<region>` — tako je bilo i u DP-4; `cdk.out` nije u gitu.)
-- Commit: `DP-5: Add bronze tourist Lambda to data lake stack`
-
-### 4. Backfill skripta (S) — ✅ urađeno
-- `tests/test_backfill_tourist.py` (moto S3 + lažni Lambda klijent): datumi iz foldera su jedinstveni,
-  konvertovani i hronološki sortirani (`30-03-2022` pre `01-04-2022`); druge lokacije se ignorišu;
-  dry-run ne poziva Lambdu; `--run` poziva po datumu sa payload-om `{"date": ...}`; `FunctionError` se
-  broji kao `failed`, ostali se nastavljaju, exit code ≠ 0.
-- Implementacija `src/backfill_tourist.py` (UTF-8 stdout, kao `download_sample.py`).
-- Commit: `DP-5: Add tourist backfill script`
-
-### Checkpoint B — kod gotov — ✅ urađeno
-- [x] `ruff check .`, `ruff format --check .`, `pytest`, `cdk synth` zeleni.
-- [x] Pregled skillom `security-and-hardening` (uklj. tabelu *Common Rationalizations*); nalazi se
-  ispravljaju u zasebnom commitu `DP-5: Harden ...` pre deploy-a.
-- [x] **Pregled sa tobom pre bilo kakve AWS izmene.**
-
-### Dodatni commitovi (van prvobitnog plana)
-- `DP-5: Keep account ID out of tourist secret ARN` — ARN tajne preko `${AWS::AccountId}`/`${AWS::Region}`
-  (`Secret.from_secret_partial_arn`), uz test sa lažnim account-om.
-- `DP-5: Harden tourist API client` — nalazi `security-and-hardening` pregleda:
-  N1 (srednji) `urllib` prati redirect i ponovo šalje `Authorization` na novi host → redirect se ne prati,
-  URL mora biti `https://`; N2 (nizak) odgovor ograničen na 1 MiB, tekst greške na 200 znakova;
-  N3 (nizak) token se redaktuje ako ga API vrati u telu greške. Svesno prihvaćeno: bez reserved
-  concurrency (deljen nalog), `pip-audit` nije pokrenut (nema novih runtime zavisnosti).
-- `DP-5: Exclude __pycache__ from Lambda assets` — `cdk diff` je pokazao lažnu izmenu koda bronze ingest
-  Lambde jer je pytest regenerisao `.pyc`; `exclude=["__pycache__", "*.pyc"]` za obe Lambde + test.
-
-### 5. Deploy i provera jednog datuma (uz izričitu potvrdu) — ✅ urađeno (2026-11-24)
-- `cdk diff` — stati ako menja/briše (`[-]`/`[~]`) bilo šta što nije naše; očekivano samo `[+]` za novu
-  Lambdu/log group/IAM i `[~]` nad `NikolaDataLakeStack` outputima.
-- **Uz potvrdu:** `cdk deploy NikolaDataLakeStack`.
-- `aws lambda invoke --payload '{"date":"2022-04-01"}'` → `written`; sadržaj fajla sadrži Lviv `19709`
-  (vrednost iz `docs/data-profile.md`); CloudWatch log ne sadrži token (`filter-log-events` po
-  prefiksu nije moguć bez tokena → proveriti da logovi sadrže samo datum/pokušaj/status). Drugi poziv → `skipped`.
-- Bez commita, osim ako deploy otkrije ispravku (`DP-5: Fix ...`).
-- **Rezultat:** `cdk diff` — samo `[+]` za novu Lambdu, rolu, politiku, log group i output, plus jednokratni
-  `[~]` `S3Key` naše `BronzeIngestFunction` (paket bez `.pyc`). Deploy prošao (~53 s). Invoke za `2022-04-01`
-  → `written` (API dva puta `503`, retry 1 s/2 s, ~8,6 s, 95/128 MB); fajl `application/json`, 284 B,
-  Lviv `19709`; CloudWatch logovi bez tokena i bez `Bearer`. Drugi invoke → `skipped`, 1 verzija objekta.
-
-### 6. Backfill (uz izričitu potvrdu) — ✅ urađeno (2026-11-24)
-- `python src/backfill_tourist.py` (dry-run) → 48 datuma `2022-03-30` – `2022-05-16`.
-- **Uz potvrdu:** `--run` → `written=47` (+1 iz koraka 5 `skipped`), `failed=0` (503 apsorbuje retry).
-- Provera: `bronze/tourist/` ima 48 `.json` fajlova; drugi `--run` → `skipped=48`.
-- **Rezultat:** dry run 48 datuma (`2022-03-30` – `2022-05-16`); `--run` → `written=47 skipped=1 failed=0`
-  (~49 s; ukupno 5 `503` pokrivenih retry-jem, 0 `[ERROR]`). Svih 48 fajlova: `for_date` = ime fajla,
-  5 gradova, Lviv min/max/prosek 18 412 / 43 348 / 27 109 (kao `docs/data-profile.md`); logovi bez tokena.
-  Drugi `--run` → `written=0 skipped=48 failed=0`, i dalje 48 verzija objekata.
-
-### 7. Dokumentacija — ✅ urađeno
-- `CLAUDE.md`: struktura (`src/bronze_tourist/`, `src/backfill_tourist.py`), komande za invoke/backfill.
-- `docs/data-profile.md`: lokacija sirovih odgovora u `bronze/tourist/` i retry u Lambdi.
-- Štiklirati kriterijume u `tasks/DP-5.md`, `tasks/todo.md` i statuse ovde.
-- **Provera:** `git grep` ne nalazi account ID, ključeve ni tokene.
-- Commit: `DP-5: Update docs after bronze tourist ingest`
-
-### 8. Review, push i PR (uz potvrdu) — ✅ review i redeploy urađeni, PR u toku
-- `/agent-skills:review`; nalazi → zasebni commitovi.
-- `git push -u origin feature/DP-5-bronze-tourist`, PR ka `develop` (preko `gh` iz PowerShell-a ako
-  postoji, inače ručno); ne spaja se dok mentor ne odobri.
-- **Rezultat review-a** (nezavisni `code-reviewer` agent + mutation probe): APPROVE, bez Critical/Required.
-  - Opt: prekinuta veza pri čitanju odgovora (`RemoteDisconnected`, `IncompleteRead`) nije išla u retry
-    (`urllib` umotava u `URLError` samo greške slanja) → `DP-5: Retry dropped connections in tourist API calls`
-    (test i sa pravim socket-om).
-  - Opt: izuzetak iz `invoke` (throttling, timeout) ili neočekivan payload prekidao je backfill pre sažetka
-    → `DP-5: Keep backfill going when an invoke raises`.
-  - Mutation probe: 15/17 uhvaćeno; preživele M9 (`"overwrite": "false"` kao string) i M10 (403 pri proveri
-    postojanja = „ne postoji“) + Nit (event koji nije objekat) → `DP-5: Validate tourist Lambda event strictly`;
-    ponovljene ciljane mutacije 7/7 uhvaćene. Ukupno 101 test.
-  - Prihvaćeno bez izmene: HEAD-pa-PUT nije atomično (paralelni pozivi za isti datum mogu oba upisati) —
-    odgovor je deterministički, bucket verzionisan, backfill sekvencijalan; `IfNoneMatch="*"` je opcija za kasnije.
-- **Redeploy** (uz potvrdu): `cdk diff` → samo `[~] Code.S3Key` na `BronzeTouristFunction`; deploy prošao
-  (~39 s, `LastUpdateStatus: Successful`); invoke `2022-04-01` → `skipped`, i dalje 48 verzija u `bronze/tourist/`.
-
-## Fajlovi
-- Novi: `src/bronze_tourist/{__init__,handler}.py`, `src/backfill_tourist.py`,
-  `tests/test_bronze_tourist.py`, `tests/test_backfill_tourist.py`, `tasks/todo.md`
-- Izmenjeni: `infra/infra/data_lake_stack.py`, `infra/tests/unit/test_data_lake_stack.py`,
-  `infra/requirements-dev.txt`, `pyproject.toml`, `CLAUDE.md`, `tasks/plan.md`, `tasks/DP-5.md`
-
-## Rizici
-
-| Rizik | Uticaj | Ublažavanje |
-|---|---|---|
-| Token procuri u log (botocore DEBUG, poruka izuzetka, `Request` repr) | Visok | Token se nikad ne prosleđuje logeru ni izuzetku; test sa `caplog` na DEBUG + `str/repr(exc)` |
-| 4 uzastopna `503` za neki datum tokom backfill-a (~0,05 % po datumu) | Nizak | Skripta nastavlja i prijavljuje `failed`; ponovno pokretanje preskače već upisane |
-| `head_object` bez `s3:ListBucket` vraća 403 umesto 404 | Srednji | `grant_read` daje `s3:List*`; pokriveno deploy proverom u koraku 5 |
-| `cdk diff` dira tuđe resurse u deljenom nalogu | Visok | Stati na `[-]`/`[~]` van `Nikola*` |
-| Lambda timeout pri sporom API-ju | Nizak | HTTP timeout 10 s × 4 + backoff < 90 s |
-
-## Otvorena pitanja
-- Nema — odluke 1–10 iz spec-a su potvrđene.
+1. **Dev dependencies (XS, no behavior)** — read the layer's pandas/pyarrow/numpy versions; pin
+   `awswrangler==3.18.0` + those in `infra/requirements-dev.txt`, `moto[s3,secretsmanager,glue]`; pytest
+   pythonpath + isort first-party. Commit `DP-6: Add pandas dev dependencies matching the Lambda layer`.
+2. **`ms_to_kmh` (XS)** — tests: 1 m/s → 3.6, 10.71 → 38.556, 0 → 0, NaN stays NaN.
+   `DP-6: Add wind speed conversion to km/h`.
+3. **`parse_delivery_time` (XS)** — tests: a real bronze key → `2022-04-01 00:21:13+00:00`, a key without a
+   timestamp → `ValueError`. `DP-6: Parse Firehose delivery time from file names`.
+4. **`cast_pollution` / `cast_weather` (S)** — tests: names and dtypes per decision 1, `"None"` → NaN, wind in
+   km/h, integers are int64, a missing column raises, input not mutated. `DP-6: Cast bronze columns to typed silver schema`.
+5. **`add_time_columns` (S)** — tests: `1648771620000000000` → `measured_at` 2022-04-01 00:07 UTC,
+   ISO `2022-04-01T00:07:00Z`, `date` 2022-04-01; 21:07 UTC → next local date.
+   `DP-6: Add ISO 8601 time and Lviv local date columns`.
+6. **`keep_latest_delivery` (S)** — tests: differing weather pair keeps the later delivery regardless of input
+   order, identical pollution pair → one row, distinct hours untouched, `delivered_at` removed.
+   `DP-6: Remove duplicate measurements keeping the latest delivery`.
+7. **`to_silver` (S)** — test: two raw files of the same hour + one other hour → 2 rows with the final
+   column order and types. `DP-6: Compose silver transformation`.
+   **Checkpoint A:** full suite green; show the user a `to_silver` output on a sample from `data/full/`.
+8. **Handler I/O (M)** — moto S3 + Glue test: bronze CSVs → handler → Parquet under
+   `silver/<dataset>/date=YYYY-MM-DD/`, Glue table with the expected columns/partition, summary counts,
+   empty prefix raises. `DP-6: Add silver transform Lambda handler`.
+9. **CDK (M)** — tests first: Glue DB, layer ARN on the function, no bundled pandas in the asset, env,
+   IAM scoped to the prefixes/DB, output. `DP-6: Add silver transform Lambda to data lake stack`.
+   **Checkpoint B:** `cdk synth`, `security-and-hardening` pass (threat model + Common Rationalizations),
+   review with the user.
+10. **Deploy and verify (confirm first)** — `cdk diff` (stop on `[-]`/`[~]` of resources that are not ours) →
+    `cdk deploy NikolaDataLakeStack` → invoke → Athena checks.
+11. **Docs** — `CLAUDE.md` and `docs/data-profile.md` translated to English and updated (silver schema,
+    commands, decisions). `DP-6: Update docs after silver transform`.
+12. **Review and PR** — `/agent-skills:review` + security pass → report as a PR comment; reread TDD
+    Common Rationalizations; push; PR to `develop` with the control-question answer (`gh` is not installed,
+    so the user opens the PR from the prepared title/description, or installs `gh`).
