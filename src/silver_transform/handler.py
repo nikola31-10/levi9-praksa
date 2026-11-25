@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 import awswrangler as wr
 import boto3
 import pandas as pd
+from botocore.config import Config
 
 import transforms
 
@@ -34,6 +35,11 @@ logger.setLevel(logging.INFO)
 
 # Thousands of tiny (~400 B) objects: reading them is latency-bound, so fetch in parallel.
 READ_WORKERS = 16
+
+
+def s3_client():
+    """S3 client whose connection pool fits all reader threads (botocore's default is 10)."""
+    return boto3.client("s3", config=Config(max_pool_connections=READ_WORKERS))
 
 
 def list_keys(s3, bucket: str, prefix: str) -> list[str]:
@@ -103,7 +109,7 @@ def transform_dataset(
 
 def handler(event, context):
     datasets = [d.strip() for d in os.environ["DATASETS"].split(",") if d.strip()]
-    s3 = boto3.client("s3")
+    s3 = s3_client()
     return {
         dataset: transform_dataset(
             s3,

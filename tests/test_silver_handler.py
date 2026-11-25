@@ -188,3 +188,11 @@ def test_handler_processes_configured_datasets_from_env(aws, monkeypatch):
         "pollution": {"files": 2, "rows": 1, "partitions": 1},
         "weather": {"files": 3, "rows": 2, "partitions": 2},
     }
+
+
+def test_s3_client_pool_fits_all_read_workers(aws):
+    # Regression: the default pool (10) was smaller than READ_WORKERS (16), so the deployed
+    # Lambda logged "Connection pool is full, discarding connection" and lost parallelism.
+    client = silver.s3_client()
+
+    assert client.meta.config.max_pool_connections >= silver.READ_WORKERS
