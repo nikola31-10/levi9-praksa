@@ -127,5 +127,7 @@ Move the tourist data into silver and add data quality checks, so that bad data 
   longer reaches the log. Documented: a bad latest weather delivery falls back to the earlier valid one; a
   blank `pm1_0` is `non_numeric`. Not fixed (unchanged design, needs bronze write access): a planted CSV with
   a later file-name timestamp wins dedup; no cap on the number of tourist files.
-- The review fixes are not deployed yet (the deployed Lambda is the Task 7 version); redeploy only with
-  confirmation, after `cdk diff` (expected: Lambda code only).
+- Redeploy with the review fixes (confirmed): `cdk diff` changed only the `SilverTransformFunction` code.
+  Rerun: same counts (pollution 2059 → 1031, weather 2060 → 1031, tourist 240 → 240, only duplicates dropped),
+  three `silver_quality` lines at INFO, 0 warnings/errors, 81 s, 355 MB; Athena tourist 240 rows / 48 dates /
+  240 distinct city-days, pollution and weather 1031 rows / 48 dates.
