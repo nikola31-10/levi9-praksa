@@ -26,7 +26,8 @@ TOURIST_SECRET_NAME = "tourist_estimate_token"
 
 # Silver layer: Parquet tables registered in a Glue database (prefixed: the catalog is shared).
 SILVER_PREFIX = "silver"
-SILVER_DATASETS = ("pollution", "weather")
+# One Lambda rebuilds all of them; each reads only bronze/<dataset>/* and writes silver/<dataset>/*.
+SILVER_DATASETS = ("pollution", "weather", "tourist")
 GLUE_DATABASE = "nikola_lviv"
 # Official AWS SDK for pandas layer (awswrangler 3.18.0, pandas 3.1.0, pyarrow 24.0.0) for
 # Python 3.12 x86_64 in eu-north-1. 336392948345 is the AWS-owned publisher account, not ours.
@@ -195,7 +196,7 @@ class DataLakeStack(Stack):
             # Only our code: pandas, pyarrow and awswrangler come from the layer.
             code=lambda_.Code.from_asset(str(SILVER_TRANSFORM_CODE), exclude=ASSET_EXCLUDE),
             layers=[pandas_layer],
-            # ~4 100 small parallel reads + two Parquet/Glue writes; pandas needs the memory.
+            # ~4 170 small parallel reads + three Parquet/Glue writes; pandas needs the memory.
             timeout=Duration.minutes(5),
             memory_size=1024,
             # mode="overwrite" deletes and rewrites silver/ and its Glue partitions: never two
