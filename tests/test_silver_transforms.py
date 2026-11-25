@@ -573,3 +573,18 @@ def test_cast_rejects_none_text_in_non_nullable_column():
 
     with pytest.raises(ValueError, match="weather_temperature"):
         transforms.cast_weather(raw)
+
+
+# --- hardening (security pass) -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("column", ["time_nano", "weather_pressure"])
+def test_to_silver_drops_integer_too_large_for_int64(column):
+    # Casting it would raise OverflowError and fail the whole run instead of dropping one row.
+    # Built by hand: _good_and_bad would overwrite a bad time_nano with a valid one.
+    bad = {**WEATHER_RAW, "time_nano": HOUR_2_NANO, column: "9" * 30}
+    raw = _raw_files((WEATHER_RAW, GOOD_DELIVERY), (bad, GOOD_DELIVERY))
+
+    table, report = transforms.to_silver(raw, "weather")
+
+    _assert_only_good_row_kept(table, report, "non_numeric")

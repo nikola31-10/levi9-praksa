@@ -159,3 +159,11 @@ def test_drop_invalid_does_not_change_input():
     drop_invalid(df, [("negative", lambda d: d["v"] < 0)])
 
     pd.testing.assert_frame_equal(df, before)
+
+
+def test_non_numeric_integer_flags_values_outside_int64():
+    raw = pd.DataFrame({"a": ["9223372036854775807", "9" * 30, "-" + "9" * 30, "12"]})
+
+    # 2**63 - 1 is not exactly representable as float64, so it is rejected too: no real value is
+    # anywhere near it (time_nano today is ~1.6e18).
+    assert non_numeric(raw, ["a"], integer=True).tolist() == [True, True, True, False]

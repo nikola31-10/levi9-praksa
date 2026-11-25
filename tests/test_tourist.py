@@ -201,3 +201,18 @@ def test_parse_keeps_the_file_date_and_raw_values():
             "file_date": "2022-04-01",
         }
     ]
+
+
+# --- hardening (security pass): one hostile value must not fail the whole run -------------------
+
+
+def test_parse_rejects_deeply_nested_json_as_a_bad_file():
+    # json.loads raises RecursionError (not ValueError) here; the file must still just be skipped.
+    with pytest.raises(ValueError, match="2022-04-01.json"):
+        tourist.parse_tourist_file(KEY, b"[" * 50_000)
+
+
+def test_count_too_large_for_int64_is_dropped_not_crashing():
+    table, report = _silver((KEY, _body([LVIV, {"name": "Kyiv", "estimated_no_people": 10**30}])))
+
+    _assert_only_lviv_kept(table, report, "invalid_type")

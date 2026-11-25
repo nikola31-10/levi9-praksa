@@ -16,7 +16,7 @@ from datetime import date
 
 import pandas as pd
 
-from quality import QualityReport, drop_invalid, empty_values, out_of_range
+from quality import INT64_LIMIT, QualityReport, drop_invalid, empty_values, out_of_range
 
 # The file name is the date the API was asked for (DP-5): .../YYYY-MM-DD.json
 _FILE_DATE = re.compile(r"(?:^|/)(\d{4}-\d{2}-\d{2})\.json$")
@@ -43,7 +43,8 @@ def parse_tourist_file(key: str, body: bytes) -> pd.DataFrame:
 
     try:
         data = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    # RecursionError: deeply nested JSON ("[[[[..."), which fits easily under the size cap.
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
         raise ValueError(f"Tourist file is not UTF-8 JSON: {key!r}") from error
     info = data.get("info") if isinstance(data, dict) else None
     if not isinstance(info, list) or not all(isinstance(item, dict) for item in info):
@@ -64,8 +65,9 @@ def parse_tourist_file(key: str, body: bytes) -> pd.DataFrame:
 
 
 def _is_count(value) -> bool:
-    # bool is a subclass of int in Python, but true/false is not a number of people.
-    return isinstance(value, int) and not isinstance(value, bool)
+    # bool is a subclass of int in Python, but true/false is not a number of people. Python ints
+    # are unbounded; one that does not fit int64 would fail the cast and with it the whole run.
+    return isinstance(value, int) and not isinstance(value, bool) and abs(value) < INT64_LIMIT
 
 
 def _wrong_types(raw: pd.DataFrame) -> pd.Series:

@@ -14,6 +14,9 @@ import pandas as pd
 
 Check = Callable[[pd.DataFrame], pd.Series]
 
+# Integers in silver are int64 (Glue bigint): |value| must stay below 2**63.
+INT64_LIMIT = 2**63
+
 
 @dataclass(frozen=True)
 class QualityReport:
@@ -66,7 +69,8 @@ def non_numeric(raw: pd.DataFrame, columns: Sequence[str], *, integer: bool = Fa
         numbers = pd.to_numeric(raw[column], errors="coerce").astype("float64")
         column_bad = ~np.isfinite(numbers)
         if integer:
-            column_bad |= numbers != np.floor(numbers)
+            # Outside int64 the cast to the silver type would fail the whole run (OverflowError).
+            column_bad |= (numbers != np.floor(numbers)) | (numbers.abs() >= INT64_LIMIT)
         bad |= column_bad
     return bad
 
