@@ -30,3 +30,72 @@ def parse_delivery_time(key: str) -> pd.Timestamp:
     if match is None:
         raise ValueError(f"No Firehose delivery time in file name: {key!r}")
     return pd.to_datetime(match.group(1), format="%Y-%m-%d-%H-%M-%S", utc=True)
+
+
+# Silver schema per dataset: (bronze column, silver column, kind). The order is the output order.
+# Kinds: "str" text, "int" int64, "float" float64, "kmh" float64 converted from m/s.
+# Plantower naming: measurement_pm10Atmo is PM1.0, pm25Atmo is PM2.5 and pm100Atmo is PM10.
+_COMMON_SCHEMA = (
+    ("name", "location", "str"),
+    ("location_name", "location_name", "str"),
+    ("location_latitude", "latitude", "float"),
+    ("location_longitude", "longitude", "float"),
+    ("time_nano", "time_nano", "int"),
+)
+POLLUTION_SCHEMA = _COMMON_SCHEMA + (
+    ("measurement_pm10Atmo", "pm1_0", "float"),
+    ("measurement_pm25Atmo", "pm2_5", "float"),
+    ("measurement_pm100Atmo", "pm10", "float"),
+)
+WEATHER_SCHEMA = _COMMON_SCHEMA + (
+    ("weather_temperature", "temperature", "float"),
+    ("weather_feelsLike", "feels_like", "float"),
+    ("weather_pressure", "pressure", "int"),
+    ("weather_humidity", "humidity", "int"),
+    ("weather_dewPoint", "dew_point", "float"),
+    ("weather_clouds", "clouds", "int"),
+    ("weather_windSpeed", "wind_speed_kmh", "kmh"),
+    ("weather_windDeg", "wind_deg", "int"),
+    ("weather_windGust", "wind_gust_kmh", "kmh"),
+)
+# time_date is a fixed UTC+2 wall clock, not Lviv time; silver derives time from time_nano only.
+_DROPPED_COLUMNS = {"time_date"}
+# Added by the handler from the file name; carried through for deduplication.
+DELIVERED_AT = "delivered_at"
+# The only null marker in bronze (a Python repr written by the source).
+_NULL_TEXT = "None"
+
+
+def cast_pollution(raw: pd.DataFrame) -> pd.DataFrame:
+    """Rename and type raw pollution text columns; "None" becomes a missing value."""
+    return _cast(raw, POLLUTION_SCHEMA)
+
+
+def cast_weather(raw: pd.DataFrame) -> pd.DataFrame:
+    """Rename and type raw weather text columns; wind speed and gust are converted to km/h."""
+    return _cast(raw, WEATHER_SCHEMA)
+
+
+def _cast(raw: pd.DataFrame, schema: tuple[tuple[str, str, str], ...]) -> pd.DataFrame:
+    expected = {source for source, _, _ in schema}
+    missing = sorted(expected - set(raw.columns))
+    unexpected = sorted(set(raw.columns) - expected - _DROPPED_COLUMNS - {DELIVERED_AT})
+    if missing or unexpected:
+        # Schema drift must stop the run instead of writing a half-empty silver table.
+        raise ValueError(f"Unexpected bronze schema: missing={missing}, unexpected={unexpected}")
+
+    typed = {target: _convert(raw[source], kind) for source, target, kind in schema}
+    if DELIVERED_AT in raw.columns:
+        typed[DELIVERED_AT] = raw[DELIVERED_AT]
+    return pd.DataFrame(typed, index=raw.index)
+
+
+def _convert(values: pd.Series, kind: str) -> pd.Series:
+    if kind == "str":
+        return values.astype("str")
+    # errors="raise": any text other than a number or the null marker is a data error.
+    numbers = pd.to_numeric(values.mask(values == _NULL_TEXT), errors="raise")
+    if kind == "int":
+        return numbers.astype("int64")
+    numbers = numbers.astype("float64")
+    return ms_to_kmh(numbers) if kind == "kmh" else numbers

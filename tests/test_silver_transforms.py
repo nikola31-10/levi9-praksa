@@ -55,3 +55,150 @@ def test_parse_delivery_time_ignores_digits_in_folders_and_uuid():
 def test_parse_delivery_time_rejects_name_without_timestamp():
     with pytest.raises(ValueError, match="delivery time"):
         transforms.parse_delivery_time("bronze/weather/x/01-04-2022/unexpected-file.csv")
+
+
+# --- cast_pollution / cast_weather -------------------------------------------------------------
+# Raw rows as the handler reads them: every value is text (real values from bronze).
+
+COMMON_RAW = {
+    "name": "1979 - Zelena 27, Lviv, Ukraine",
+    "time_nano": "1648771620000000000",
+    "time_date": "2022-04-01 02:07:00",
+    "location_latitude": "49.833325",
+    "location_longitude": "24.039184",
+    "location_name": "Zelena 27, Lviv, Ukraine",
+}
+POLLUTION_RAW = {
+    **COMMON_RAW,
+    "measurement_pm10Atmo": "None",
+    "measurement_pm25Atmo": "28.43",
+    "measurement_pm100Atmo": "40.4",
+}
+WEATHER_RAW = {
+    **COMMON_RAW,
+    "weather_temperature": "5.68",
+    "weather_feelsLike": "2.12",
+    "weather_pressure": "995",
+    "weather_humidity": "97",
+    "weather_dewPoint": "5.24",
+    "weather_clouds": "100",
+    "weather_windSpeed": "5.14",
+    "weather_windDeg": "69",
+    "weather_windGust": "11.24",
+}
+
+
+def _raw(row: dict) -> pd.DataFrame:
+    return pd.DataFrame([row], dtype=str)
+
+
+def test_cast_pollution_renames_columns_and_drops_time_date():
+    result = transforms.cast_pollution(_raw(POLLUTION_RAW))
+
+    assert list(result.columns) == [
+        "location",
+        "location_name",
+        "latitude",
+        "longitude",
+        "time_nano",
+        "pm1_0",
+        "pm2_5",
+        "pm10",
+    ]
+
+
+def test_cast_pollution_sets_numeric_types():
+    result = transforms.cast_pollution(_raw(POLLUTION_RAW))
+
+    assert result["time_nano"].dtype == "int64"
+    assert result["time_nano"].iloc[0] == 1648771620000000000
+    for column in ("latitude", "longitude", "pm1_0", "pm2_5", "pm10"):
+        assert result[column].dtype == "float64", column
+    assert pd.api.types.is_string_dtype(result["location"])
+    assert result["latitude"].iloc[0] == 49.833325
+    assert result["pm2_5"].iloc[0] == 28.43
+    assert result["pm10"].iloc[0] == 40.4
+
+
+def test_cast_pollution_turns_none_text_into_missing_value():
+    result = transforms.cast_pollution(_raw(POLLUTION_RAW))
+
+    assert math.isnan(result["pm1_0"].iloc[0])
+
+
+def test_cast_weather_renames_columns_with_units():
+    result = transforms.cast_weather(_raw(WEATHER_RAW))
+
+    assert list(result.columns) == [
+        "location",
+        "location_name",
+        "latitude",
+        "longitude",
+        "time_nano",
+        "temperature",
+        "feels_like",
+        "pressure",
+        "humidity",
+        "dew_point",
+        "clouds",
+        "wind_speed_kmh",
+        "wind_deg",
+        "wind_gust_kmh",
+    ]
+
+
+def test_cast_weather_converts_wind_speed_and_gust_to_kmh():
+    result = transforms.cast_weather(_raw(WEATHER_RAW))
+
+    assert result["wind_speed_kmh"].iloc[0] == pytest.approx(18.504)
+    assert result["wind_gust_kmh"].iloc[0] == pytest.approx(40.464)
+
+
+def test_cast_weather_sets_integer_and_float_types():
+    result = transforms.cast_weather(_raw(WEATHER_RAW))
+
+    for column in ("time_nano", "pressure", "humidity", "clouds", "wind_deg"):
+        assert result[column].dtype == "int64", column
+    for column in ("temperature", "feels_like", "dew_point", "wind_speed_kmh", "wind_gust_kmh"):
+        assert result[column].dtype == "float64", column
+    assert result["pressure"].iloc[0] == 995
+    assert result["temperature"].iloc[0] == 5.68
+
+
+def test_cast_keeps_delivery_time_for_deduplication():
+    raw = _raw(WEATHER_RAW)
+    raw["delivered_at"] = pd.Timestamp("2022-04-01 00:50:43", tz="UTC")
+
+    result = transforms.cast_weather(raw)
+
+    assert result["delivered_at"].iloc[0] == pd.Timestamp("2022-04-01 00:50:43", tz="UTC")
+
+
+def test_cast_rejects_missing_column():
+    raw = _raw(WEATHER_RAW).drop(columns=["weather_windGust"])
+
+    with pytest.raises(ValueError, match="weather_windGust"):
+        transforms.cast_weather(raw)
+
+
+def test_cast_rejects_unexpected_column():
+    raw = _raw({**POLLUTION_RAW, "measurement_pm40Atmo": "1.0"})
+
+    with pytest.raises(ValueError, match="measurement_pm40Atmo"):
+        transforms.cast_pollution(raw)
+
+
+def test_cast_rejects_non_numeric_value():
+    raw = _raw({**WEATHER_RAW, "weather_temperature": "warm"})
+
+    with pytest.raises(ValueError):
+        transforms.cast_weather(raw)
+
+
+def test_cast_does_not_change_input():
+    raw = _raw(WEATHER_RAW)
+    before = raw.copy()
+
+    transforms.cast_weather(raw)
+
+    pd.testing.assert_frame_equal(raw, before)
