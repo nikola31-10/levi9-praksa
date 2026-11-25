@@ -1,42 +1,42 @@
 # Data profile — Lviv
 
-Profil izvora podataka za lokaciju **Lviv** (`1979 - Zelena 27, Lviv, Ukraine`).
+Profile of the data sources for the location **Lviv** (`1979 - Zelena 27, Lviv, Ukraine`).
 
-| Izvor | Lokacija |
+| Source | Location |
 |---|---|
 | Pollution | `s3://levi9-praksa-2026-data/pollution/1979 - Zelena 27, Lviv, Ukraine/` |
 | Weather | `s3://levi9-praksa-2026-data/weather/1979 - Zelena 27, Lviv, Ukraine/` |
 | Tourist estimation API | `GET https://c4frojrhvq24ycydp5s2xxiytq0qjzop.lambda-url.eu-north-1.on.aws/?date=YYYY-MM-DD` |
 
-**Obim provere:** analizirani su **svi** fajlovi za Lviv (2059 pollution + 2060 weather, preuzeti
-sa `aws s3 sync` u `data/full/`, koji je u `.gitignore`), a ne samo uzorak iz `data/raw/`.
-Tourist API je pozvan za svaki dan u opsegu S3 podataka (2022-03-30 – 2022-05-16, 48 dana) plus
-nekoliko graničnih slučajeva.
+**Scope of the analysis:** **all** Lviv files were analysed (2059 pollution + 2060 weather, downloaded
+with `aws s3 sync` into `data/full/`, which is in `.gitignore`), not just the sample in `data/raw/`.
+The Tourist API was called for every day in the range of the S3 data (2022-03-30 – 2022-05-16, 48 days)
+plus a few edge cases.
 
-> Lviv postoji samo u `pollution/` i `weather/`. Prefiksi `pollution-reduced/` i `sensor/` u
-> istom bucketu **nemaju** Lviv.
+> Lviv exists only in `pollution/` and `weather/`. The prefixes `pollution-reduced/` and `sensor/` in
+> the same bucket do **not** contain Lviv.
 
 ---
 
 ## 1. Format
 
-### Pollution i weather (S3)
+### Pollution and weather (S3)
 
-- Putanja: `<dataset>/<lokacija>/<DD-MM-YYYY>/levi9-hack9-<dataset>-firehose-2-<YYYY-MM-DD-HH-MM-SS>-<uuid>`
-  - folder dana je u formatu `DD-MM-YYYY` → leksikografsko sortiranje **nije** hronološko;
-  - timestamp u imenu fajla je vreme isporuke iz Kinesis Firehose-a (UTC), ne vreme merenja.
-- Fajl **nema ekstenziju**, ali je to **CSV** (UTF-8, separator `,`, stringovi sa zarezom su
-  u navodnicima).
-- Svaki fajl = **1 red header-a + tačno 1 red podataka** (provereno na svih 4119 fajlova).
-- Header je identičan u svim fajlovima istog dataseta (1 varijanta šeme).
-- Veličina: ~277 B (pollution), ~390 B (weather); ukupno ~570 KB / ~809 KB.
+- Path: `<dataset>/<location>/<DD-MM-YYYY>/levi9-hack9-<dataset>-firehose-2-<YYYY-MM-DD-HH-MM-SS>-<uuid>`
+  - the day folder is in `DD-MM-YYYY` format → lexicographic sorting is **not** chronological;
+  - the timestamp in the file name is the Kinesis Firehose delivery time (UTC), not the measurement time.
+- The file has **no extension**, but it is **CSV** (UTF-8, separator `,`, strings containing a comma are
+  quoted).
+- Each file = **1 header row + exactly 1 data row** (checked on all 4119 files).
+- The header is identical in all files of a dataset (1 schema variant).
+- Size: ~277 B (pollution), ~390 B (weather); ~570 KB / ~809 KB in total.
 
 ### Tourist estimation API
 
-- HTTP `GET`, query parametar `date` (obavezno `YYYY-MM-DD`).
-- Autentifikacija: `Authorization: Bearer <token>`; token je plain string u AWS Secrets Manager-u
+- HTTP `GET`, query parameter `date` (mandatory, `YYYY-MM-DD`).
+- Authentication: `Authorization: Bearer <token>`; the token is a plain string in AWS Secrets Manager
   (`tourist_estimate_token`, region `eu-north-1`).
-- Odgovor: **JSON objekat**:
+- Response: a **JSON object**:
 
 ```json
 {
@@ -51,44 +51,45 @@ nekoliko graničnih slučajeva.
 }
 ```
 
-- Greške: `400 {"message": "Parameter 'date' is required, format YYYY-MM-DD"}` za pogrešan/prazan
-  datum; `503 {"message": "Service temporarily unavailable, try again"}` nasumično (vidi §4).
-- **U data lake-u (DP-5):** sirovi odgovor (svih 5 gradova, bajtovi bez izmene) za svaki od 48 dana
-  je u `bronze/tourist/YYYY-MM-DD.json` (Lambda `BronzeTouristFunction`, backfill
-  `src/backfill_tourist.py`). Lviv u bronze: 18 412 – 43 348, prosek 27 109 (isto kao gore).
+- Errors: `400 {"message": "Parameter 'date' is required, format YYYY-MM-DD"}` for a wrong/empty date;
+  `503 {"message": "Service temporarily unavailable, try again"}` at random (see §4).
+- **In the data lake (DP-5):** the raw response (all 5 cities, bytes unchanged) for each of the 48 days
+  is in `bronze/tourist/YYYY-MM-DD.json` (Lambda `BronzeTouristFunction`, backfill
+  `src/backfill_tourist.py`). Lviv in bronze: 18 412 – 43 348, mean 27 109 (same as above).
 
 ---
 
-## 2. Kolone / polja i tipovi
+## 2. Columns / fields and types
 
-Sve vrednosti u CSV-u su tekst; tipovi ispod su stvarni tipovi utvrđeni iz svih vrednosti.
+All values in the CSV are text; the types below are the real types determined from all values.
+For the cleaned, typed version see §6 (silver).
 
-### Zajedničke kolone (pollution i weather)
+### Common columns (pollution and weather)
 
-| Kolona | Tip | Primer | Napomena |
+| Column | Type | Example | Note |
 |---|---|---|---|
-| `name` | string | `1979 - Zelena 27, Lviv, Ukraine` | `<sensor_id> - <adresa>`; konstantno |
-| `time_nano` | int64 | `1648771620000000000` | Unix epoch u **nanosekundama, UTC** |
-| `time_date` | string → datetime | `2022-04-01 02:07:00` | `YYYY-MM-DD HH:MM:SS`, **bez zone, UTC+2** (vidi §3) |
-| `location_latitude` | float | `49.833325` | konstantno |
-| `location_longitude` | float | `24.039184` | konstantno |
-| `location_name` | string | `Zelena 27, Lviv, Ukraine` | konstantno; grad = pretposlednji deo posle zareza |
+| `name` | string | `1979 - Zelena 27, Lviv, Ukraine` | `<sensor_id> - <address>`; constant |
+| `time_nano` | int64 | `1648771620000000000` | Unix epoch in **nanoseconds, UTC** |
+| `time_date` | string → datetime | `2022-04-01 02:07:00` | `YYYY-MM-DD HH:MM:SS`, **no zone, UTC+2** (see §3) |
+| `location_latitude` | float | `49.833325` | constant |
+| `location_longitude` | float | `24.039184` | constant |
+| `location_name` | string | `Zelena 27, Lviv, Ukraine` | constant; city = second-to-last comma-separated part |
 
-### Pollution — dodatne kolone
+### Pollution — additional columns
 
-| Kolona | Tip | Vrednosti (svih 2059 redova) | Napomena |
+| Column | Type | Values (all 2059 rows) | Note |
 |---|---|---|---|
-| `measurement_pm10Atmo` | float (nullable) | uvek string `"None"` | 100 % prazno |
-| `measurement_pm25Atmo` | float | uvek `28.43` | konstanta |
-| `measurement_pm100Atmo` | float | uvek `40.4` | konstanta |
+| `measurement_pm10Atmo` | float (nullable) | always the string `"None"` | 100 % empty |
+| `measurement_pm25Atmo` | float | always `28.43` | constant |
+| `measurement_pm100Atmo` | float | always `40.4` | constant |
 
-> Imenovanje prati Plantower/PurpleAir konvenciju: `pm10` = **PM1.0**, `pm25` = **PM2.5**,
-> `pm100` = **PM10**. Lako je pomešati `pm10Atmo` (PM1.0) sa PM10.
-> Jedinica je verovatno µg/m³ (nije navedena u podacima).
+> The naming follows the Plantower/PurpleAir convention: `pm10` = **PM1.0**, `pm25` = **PM2.5**,
+> `pm100` = **PM10**. It is easy to confuse `pm10Atmo` (PM1.0) with PM10.
+> The unit is probably µg/m³ (not stated in the data).
 
-### Weather — dodatne kolone
+### Weather — additional columns
 
-| Kolona | Tip | Min | Max | Prosek | Pretpostavljena jedinica |
+| Column | Type | Min | Max | Mean | Assumed unit |
 |---|---|---|---|---|---|
 | `weather_temperature` | float | -4.31 | 25.32 | 8.78 | °C |
 | `weather_feelsLike` | float | -10.18 | 25.34 | 6.89 | °C |
@@ -100,128 +101,165 @@ Sve vrednosti u CSV-u su tekst; tipovi ispod su stvarni tipovi utvrđeni iz svih
 | `weather_windDeg` | int | 0 | 360 | 194.99 | ° |
 | `weather_windGust` | float | 0.4 | 18.12 | 5.86 | m/s |
 
-Nijedna weather kolona nema prazne niti nenumeričke vrednosti; svi opsezi su fizički smisleni
-za april–maj u Lavovu.
+No weather column has empty or non-numeric values; all ranges are physically plausible for
+April–May in Lviv.
 
 ### Tourist estimation API
 
-| Polje | Tip | Napomena |
+| Field | Type | Note |
 |---|---|---|
-| `for_date` | string (`YYYY-MM-DD`) | uvek jednak traženom `date` |
-| `info` | array objekata | uvek 5 elemenata, bez duplikata imena |
+| `for_date` | string (`YYYY-MM-DD`) | always equal to the requested `date` |
+| `info` | array of objects | always 5 elements, no duplicate names |
 | `info[].name` | string | `Beograd`, `Novi Sad`, `Iași`, `Kyiv`, `Lviv` (UTF-8, `ș`) |
-| `info[].estimated_no_people` | int | uvek > 0; Lviv: 18 412 – 43 348, prosek ≈ 27 109 |
+| `info[].estimated_no_people` | int | always > 0; Lviv: 18 412 – 43 348, mean ≈ 27 109 |
 
 ---
 
-## 3. Vremenska kolona i učestalost
+## 3. Time column and frequency
 
-### Pollution i weather
+### Pollution and weather
 
-- Izvor istine za vreme je **`time_nano` (UTC)**.
-- `time_date` = `time_nano` **+ 2 h** u svih 4119 redova. To nije lokalno vreme Lavova
-  (Ukrajina je od 27. 3. 2022. na EEST = **UTC+3**), već fiksni UTC+2 (verovatno CEST).
-  Datum u imenu S3 foldera se poklapa sa datumom iz `time_date` (0 odstupanja).
-- **Merenja su na sat**, uvek u minutu **:07** (UTC i lokalno).
-- **Fajlovi stižu na ~30 min** (Firehose isporuke u ~HH:20 i ~HH:50 UTC), pa svaki sat
-  merenja dolazi u **dva fajla** (~14 min i ~44 min posle merenja) → ~2 fajla/sat.
-- Opseg: `2022-03-30 13:07` – `2022-05-16 12:07` (`time_date`), 48 foldera/dana,
-  **1031 jedinstvenih sati** u oba dataseta.
-- Pun dan ima **22**, a ne 24 merenja (vidi §4 — svake noći fale 2 sata).
+- The source of truth for time is **`time_nano` (UTC)**.
+- `time_date` = `time_nano` **+ 2 h** in all 4119 rows. This is not Lviv local time
+  (Ukraine has been on EEST = **UTC+3** since 2022-03-27), but a fixed UTC+2 (probably CEST).
+  The date in the S3 folder name matches the date in `time_date` (0 mismatches).
+- **Measurements are hourly**, always at minute **:07** (UTC and local).
+- **Files arrive every ~30 min** (Firehose deliveries at ~HH:20 and ~HH:50 UTC), so every measured hour
+  arrives in **two files** (~14 min and ~44 min after the measurement) → ~2 files/hour.
+- Range: `2022-03-30 13:07` – `2022-05-16 12:07` (`time_date`), 48 folders/days,
+  **1031 unique hours** in both datasets.
+- A full day has **22**, not 24 measurements (see §4 — 2 hours are missing every night).
 
 ### Tourist estimation API
 
-- Granularnost: **jedan broj po danu po gradu** (`for_date`).
-- Odgovor je deterministički (isti datum → isti odgovor pri ponovljenom pozivu).
-- Nije navedeno u kojoj vremenskoj zoni se računa „dan“; pretpostavka je lokalni kalendarski dan.
+- Granularity: **one number per day per city** (`for_date`).
+- The response is deterministic (same date → same response on repeated calls).
+- It is not stated in which time zone the "day" is computed; the assumption is the local calendar day.
 
 ---
 
-## 4. Uočeni problemi
+## 4. Observed issues
 
 ### Pollution
 
-1. **Senzor je „zaleđen“ — sve vrednosti su konstantne.** U svih 2059 redova:
-   `pm10Atmo = None`, `pm25Atmo = 28.43`, `pm100Atmo = 40.4`. Ovi podaci ne nose nikakvu
-   informaciju o promeni zagađenja kroz vreme; korelacija sa vremenom/turistima je
-   besmislena dok se ne razjasni sa mentorima (pokvaren senzor? zamena drugom lokacijom?).
-2. **`measurement_pm10Atmo` je 100 % prazan** — kao string `"None"` (Python repr), ne kao
-   prazno polje. Pri učitavanju treba ga mapirati u `NaN`/`null`
-   (npr. `pd.read_csv(..., na_values=["None"])`).
-3. **Duplikati:** 1028 sati se pojavljuje u dva fajla; parovi su **potpuno identični**
-   → bezbedno deduplikovati po `time_nano`.
+1. **The sensor is "frozen" — all values are constant.** In all 2059 rows:
+   `pm10Atmo = None`, `pm25Atmo = 28.43`, `pm100Atmo = 40.4`. This data carries no information about how
+   pollution changes over time; correlating it with weather/tourists is meaningless until this is
+   clarified with the mentors (broken sensor? replace with another location?).
+2. **`measurement_pm10Atmo` is 100 % empty** — as the string `"None"` (a Python repr), not an empty
+   field. On load it must be mapped to `NaN`/`null` (silver does this, see §6).
+3. **Duplicates:** 1028 hours appear in two files; the pairs are **fully identical**
+   → safe to deduplicate by `time_nano`.
 
 ### Weather
 
-4. **„Duplikati“ sa različitim vrednostima:** 1029 sati ima dva reda sa **istim**
-   `time_nano`/`time_date`, ali se u 1028 parova vrednosti **razlikuju** (npr. temperatura
-   5.68 vs 6.02 za `2022-04-01 02:07`). Samo 1 par je identičan. Izgleda da druga
-   isporuka (~:50) nosi svežije vremenske podatke, ali sa starim timestamp-om.
-   Predlog: zadržati poslednju isporuku po `time_nano` (sortirano po timestamp-u iz imena
-   fajla) ili uprosečiti par — bitno je da odluka bude dokumentovana.
+4. **"Duplicates" with different values:** 1029 hours have two rows with the **same**
+   `time_nano`/`time_date`, but in 1028 pairs the values **differ** (e.g. temperature
+   5.68 vs 6.02 for `2022-04-01 02:07`). Only 1 pair is identical. The second delivery (~:50) seems to
+   carry fresher weather data with the old timestamp.
+   **Decision (DP-6):** keep the latest delivery per `time_nano` (ordered by the timestamp in the file
+   name).
 
-### Oba dataseta
+### Both datasets
 
-5. **Svake noći nedostaju 2 sata:** `time_date` sati `00` i `01` (UTC 22:07 i 23:07,
-   Lavov 01:07 i 02:07) ne postoje ni u jednom danu → 49 rupa od 3 h.
-6. **Dodatne rupe:** `2022-04-20 14:07` fali u oba dataseta; `2022-04-20 15:07` i
-   `2022-04-20 23:07` imaju samo jednu isporuku. Pollution za `2022-05-16 12:07` ima samo
-   jednu isporuku (zato 2059 vs 2060 fajlova).
-7. **Prvi i poslednji dan su nepotpuni** (po 11 sati: 30. 3. od 13:07, 16. 5. do 12:07).
-8. **Vremenska zona:** `time_date` nema oznaku zone i nije lokalno vreme Lavova (UTC+2 umesto
-   UTC+3) → ne koristiti `time_date` direktno za lokalne analize (dan u nedelji, doba dana).
-9. Prazna polja: nema praznih stringova ni u jednoj koloni; jedina „prazna“ vrednost je `"None"`
-   iz tačke 2.
+5. **2 hours are missing every night:** `time_date` hours `00` and `01` (UTC 22:07 and 23:07,
+   Lviv 01:07 and 02:07) do not exist on any day → 49 gaps of 3 h.
+6. **Additional gaps:** `2022-04-20 14:07` is missing in both datasets; `2022-04-20 15:07` and
+   `2022-04-20 23:07` have only one delivery. Pollution for `2022-05-16 12:07` has only one
+   delivery (hence 2059 vs 2060 files).
+7. **The first and last days are incomplete** (11 hours each: 30 March from 13:07, 16 May until 12:07).
+8. **Time zone:** `time_date` has no zone marker and is not Lviv local time (UTC+2 instead of
+   UTC+3) → do not use `time_date` directly for local analyses (day of week, time of day).
+9. Empty fields: there are no empty strings in any column; the only "empty" value is `"None"`
+   from item 2.
 
 ### Tourist estimation API
 
-10. **Nasumični `503`** (~15 % poziva: 8 od 48 tokom profilisanja) → obavezan retry sa
-    backoff-om (implementirano u `src/download_sample.py` i u `src/bronze_tourist/handler.py`:
-    4 pokušaja, 1/2/4 s; tokom DP-5 backfill-a 5 puta `503`, svi pokriveni retry-jem).
-11. **Nema validacije opsega datuma:** API vraća procene i za `2021-01-01` i za `2030-01-01`
-    → podaci su sintetički/modelovani; ne može se osloniti na API da prijavi „nema podataka“.
-12. **Pogrešan format datuma** (`01-04-2022`, prazan string) → `400`. Pažnja: S3 folderi su
-    `DD-MM-YYYY`, API traži `YYYY-MM-DD`.
-13. **Nazivi gradova se razlikuju od S3:** API koristi `Lviv`, S3 `1979 - Zelena 27, Lviv, Ukraine`;
-    `Iași` sadrži dijakritik (na Windows konzoli ruši ispis bez UTF-8). Amsterdam postoji u S3
-    `weather/` ali **ne** u API-ju (za Lviv nebitno).
-14. Vrednosti su očekivane: nema nula, negativnih ni duplikata. Za Lviv su vrhovi vikendom i
-    praznicima — max 43 348 na `2022-04-24` (pravoslavni Uskrs), 43 136 na `2022-05-01`.
+10. **Random `503`** (~15 % of calls: 8 of 48 during profiling) → retry with backoff is mandatory
+    (implemented in `src/download_sample.py` and in `src/bronze_tourist/handler.py`:
+    4 attempts, 1/2/4 s; during the DP-5 backfill `503` happened 5 times, all covered by the retry).
+11. **No validation of the date range:** the API returns estimates for `2021-01-01` and `2030-01-01` too
+    → the data is synthetic/modelled; the API cannot be relied on to report "no data".
+12. **Wrong date format** (`01-04-2022`, empty string) → `400`. Note: S3 folders are
+    `DD-MM-YYYY`, the API expects `YYYY-MM-DD`.
+13. **City names differ from S3:** the API uses `Lviv`, S3 `1979 - Zelena 27, Lviv, Ukraine`;
+    `Iași` contains a diacritic (it crashes printing on the Windows console without UTF-8). Amsterdam
+    exists in S3 `weather/` but **not** in the API (irrelevant for Lviv).
+14. Values are as expected: no zeros, negatives or duplicates. For Lviv the peaks are on weekends and
+    holidays — max 43 348 on `2022-04-24` (Orthodox Easter), 43 136 on `2022-05-01`.
 
 ---
 
-## 5. Predlog spajanja izvora (Lviv)
+## 5. Proposed join of the sources (Lviv)
 
 ```
-pollution (sat) ──┐
-                  ├─ JOIN po (lokacija, time_nano) ──► hourly (sat) ──┐
-weather   (sat) ──┘                                                    ├─ JOIN po (grad, lokalni datum) ──► final
-                                                   tourist API (dan) ──┘
+pollution (hour) ──┐
+                   ├─ JOIN on (location, time_nano) ──► hourly (hour) ──┐
+weather   (hour) ──┘                                                     ├─ JOIN on (city, local date) ──► final
+                                                     tourist API (day) ──┘
 ```
 
-1. **Učitavanje i čišćenje**
-   - `time_utc = to_datetime(time_nano, unit="ns", utc=True)` — jedini pouzdan timestamp.
-   - `"None"` → `null` u `measurement_pm10Atmo`.
-   - Deduplikacija po `(name, time_nano)`: pollution — bilo koji red (identični su);
-     weather — poslednja isporuka (najveći timestamp iz imena fajla).
-2. **Pollution ⨝ weather** (sat, 1:1)
-   - Ključ: `name` (ili `location_name`) + `time_nano`. Oba dataseta imaju iste
-     1031 timestamp-e, pa posle deduplikacije spoj je 1:1 bez gubitka redova.
-   - Rupe (noćni sati, 2022-04-20 14:07) ostaju rupe — ne interpolirati bez dogovora.
-3. **Ključ za grad**
-   - Iz `location_name` izdvojiti grad: `"Zelena 27, Lviv, Ukraine".split(", ")[-2]` → `Lviv`,
-     ili voditi malu mapping tabelu `name → city` (preporučeno, zbog ostalih gradova i
-     dijakritika, npr. `Iași`).
-4. **Hourly ⨝ Tourist API** (dan, N:1)
-   - Iz `time_utc` izračunati **lokalni datum Lavova**:
-     `time_utc.tz_convert("Europe/Kyiv").date()` → format `YYYY-MM-DD` (isti kao `for_date`).
-   - Ključ: `city == info[].name` i `local_date == for_date`.
-   - Jedan dnevni broj turista se pridružuje svim (≤ 22) satnim redovima tog dana; alternativno
-     prvo agregirati satne podatke na dan (npr. prosek/min/max), pa spojiti 1:1.
-5. **Razlike u granularnosti i formatu datuma — na šta paziti**
+1. **Load and clean** — done in the silver layer (DP-6, §6):
+   - `measured_at = to_datetime(time_nano, unit="ns", utc=True)` — the only reliable timestamp.
+   - `"None"` → `null` in `measurement_pm10Atmo` (silver `pm1_0`).
+   - Deduplication by `(location, time_nano)`, keeping the latest delivery (largest timestamp from the
+     file name); for pollution any row would do (they are identical).
+2. **Pollution ⨝ weather** (hour, 1:1)
+   - Key: `location` + `time_nano`. Both datasets have the same 1031 timestamps, so after deduplication
+     the join is 1:1 without losing rows.
+   - Gaps (night hours, 2022-04-20 14:07) stay gaps — do not interpolate without agreement.
+3. **City key**
+   - Extract the city from `location_name`: `"Zelena 27, Lviv, Ukraine".split(", ")[-2]` → `Lviv`,
+     or keep a small mapping table `name → city` (recommended, because of the other cities and
+     diacritics, e.g. `Iași`).
+4. **Hourly ⨝ Tourist API** (day, N:1)
+   - The **Lviv local date** is the silver partition column `date`
+     (`measured_at.tz_convert("Europe/Kyiv").date()`, same format as `for_date`).
+   - Key: `city == info[].name` and `date == for_date`.
+   - One daily tourist number is attached to all (≤ 22) hourly rows of that day; alternatively, first
+     aggregate the hourly data per day (e.g. mean/min/max), then join 1:1.
+5. **Differences in granularity and date format — watch out**
    - S3 folder `DD-MM-YYYY` ≠ API `YYYY-MM-DD` ≠ `time_date` `YYYY-MM-DD HH:MM:SS`.
-   - Datum iz `time_date`/foldera (UTC+2) i lokalni datum Lavova (UTC+3) se razlikuju samo za
-     merenje u **UTC 21:07** (`time_date` 23:07, a u Lavovu je već 00:07 sledećeg dana).
-     Zbog toga je bitno izabrati jednu konvenciju — preporuka je lokalni datum Lavova.
-   - API vraća svih 5 gradova u jednom pozivu → za ceo opseg treba 48 poziva (jedan po danu),
-     ne po gradu; rezultat keširati lokalno (`data/`), jer je odgovor deterministički.
+   - The date from `time_date`/the folder (UTC+2) and the Lviv local date (UTC+3) differ only for the
+     measurement at **UTC 21:07** (`time_date` 23:07, while in Lviv it is already 00:07 of the next day).
+     That is why one convention must be chosen — the Lviv local date (used by silver).
+   - The API returns all 5 cities in one call → the whole range needs 48 calls (one per day), not one
+     per city; the response is deterministic, so it is cached (`bronze/tourist/`).
+
+---
+
+## 6. Silver layer (DP-6)
+
+Built by the Lambda `SilverTransformFunction` (`src/silver_transform/`) from all bronze files of the city;
+every run rebuilds both tables (`mode="overwrite"`, idempotent). Written with `wr.s3.to_parquet` as
+Parquet partitioned by `date`, and registered in the Glue database **`nikola_lviv`** in the same call,
+so the tables are queryable in Athena right away.
+
+| Table | Path | Rows | Partitions |
+|---|---|---|---|
+| `nikola_lviv.pollution` | `silver/pollution/date=YYYY-MM-DD/*.parquet` | 1031 (from 2059 files) | 48 (`2022-03-30` – `2022-05-16`) |
+| `nikola_lviv.weather` | `silver/weather/date=YYYY-MM-DD/*.parquet` | 1031 (from 2060 files) | 48 |
+
+Verified in Athena after the first run: `count(*) = count(DISTINCT time_nano) = 1031` in both tables,
+48 distinct `date` values, `pm1_0` null in all 1031 rows, and a weather row compared by hand with bronze
+(2022-05-08 00:07 UTC, later delivery: 0.56 m/s → 2.016 km/h, gust 0.8 m/s → 2.88 km/h).
+
+### Schema
+
+| Column | Glue/Athena type | From bronze | Note |
+|---|---|---|---|
+| `location` | string | `name` | sensor id + address |
+| `location_name` | string | `location_name` | |
+| `latitude`, `longitude` | double | `location_latitude`, `location_longitude` | |
+| `time_nano` | bigint | `time_nano` | epoch ns, UTC; join key |
+| `measured_at` | timestamp | `time_nano` | UTC; the Parquet file stores `timestamp[ns]` without a zone marker, so always read it as UTC |
+| `measured_at_iso` | string | `time_nano` | ISO 8601 in UTC, e.g. `2022-04-01T00:07:00Z` |
+| `pm1_0`, `pm2_5`, `pm10` | double | `measurement_pm10Atmo`, `pm25Atmo`, `pm100Atmo` | pollution only; `"None"` → null |
+| `temperature`, `feels_like`, `dew_point` | double | `weather_temperature`, `feelsLike`, `dewPoint` | weather only, °C |
+| `pressure`, `humidity`, `clouds`, `wind_deg` | bigint | `weather_pressure`, `humidity`, `clouds`, `windDeg` | weather only |
+| `wind_speed_kmh`, `wind_gust_kmh` | double | `weather_windSpeed`, `windGust` | weather only; m/s × 3.6 |
+| `date` | date (partition) | `time_nano` | **Lviv local date** (`Europe/Kyiv`); matches tourist `for_date` |
+
+`time_date` (fixed UTC+2) is dropped. Any change in the bronze schema (missing/unexpected column,
+non-numeric value other than `"None"`) or an empty bronze prefix makes the run fail instead of writing a
+partial silver table.

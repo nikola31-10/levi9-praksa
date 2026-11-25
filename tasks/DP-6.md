@@ -103,13 +103,26 @@ layer, with correct types and units.
 
 ## Acceptance criteria
 
-- [ ] The CDK stack has a Lambda with the official AWS SDK for pandas layer (no bundled libraries), a Glue
+- [x] The CDK stack has a Lambda with the official AWS SDK for pandas layer (no bundled libraries), a Glue
       database, and least-privilege access to `bronze/{pollution,weather}/*`, `silver/{pollution,weather}/*` and that database.
-- [ ] Every transformation (types, ISO 8601 time, m/s → km/h, deduplication, local-date partition) is a small
+- [x] Every transformation (types, ISO 8601 time, m/s → km/h, deduplication, local-date partition) is a small
       pure function with a unit test that was shown failing before the code.
-- [ ] The Lambda writes `silver/pollution/` and `silver/weather/` with `wr.s3.to_parquet(dataset=True,
+- [x] The Lambda writes `silver/pollution/` and `silver/weather/` with `wr.s3.to_parquet(dataset=True,
       partition_cols=["date"], database=..., table=...)`.
-- [ ] In Athena, `nikola_lviv.pollution` and `nikola_lviv.weather` have 1031 rows each, no duplicate
+- [x] In Athena, `nikola_lviv.pollution` and `nikola_lviv.weather` have 1031 rows each, no duplicate
       `time_nano`, and the expected types.
-- [ ] `ruff check`, `ruff format --check` and `pytest` pass.
+- [x] `ruff check`, `ruff format --check` and `pytest` pass.
 - [ ] Commit messages are `DP-6: ...`; the PR to `develop` is open with the review report and the control-question answer.
+      *(Ticked in the first commit of the next ticket, once the PR is open.)*
+
+## Result
+
+- `SilverTransformFunction` deployed in `NikolaDataLakeStack` (`eu-north-1`) with layer
+  `AWSSDKPandas-Python312:32`; Glue database `nikola_lviv` created by the stack.
+- First run: pollution 2059 files → 1031 rows, weather 2060 files → 1031 rows, 48 partitions each
+  (`2022-03-30` – `2022-05-16`); 64 s, 355 MB of 1024 MB. `Europe/Kyiv` works in Lambda without `tzdata`.
+- Athena: `count(*) = count(DISTINCT time_nano) = 1031` in both tables, `date` is a `date` partition,
+  types as in `docs/data-profile.md` §6; a weather row matches bronze (0.56 m/s → 2.016 km/h).
+- The run logged "Connection pool is full" (16 reader threads, pool of 10); fixed with a regression test
+  in `DP-6: Size the S3 connection pool to the reader threads`.
+- Silver schema and decisions: `docs/data-profile.md` §6.

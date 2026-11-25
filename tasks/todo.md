@@ -11,8 +11,8 @@
 - [x] 8. Handler I/O with moto S3 + Glue — red → green (`DP-6: Add silver transform Lambda handler`)
 - [x] 9. CDK: Glue DB, layer, Lambda, IAM — red → green (`DP-6: Add silver transform Lambda to data lake stack`)
 - [x] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user
-- [ ] 10. `cdk diff` → deploy → invoke → Athena checks (with confirmation)
-- [ ] 11. Docs in English (`DP-6: Update docs after silver transform`)
+- [x] 10. `cdk diff` → deploy → invoke → Athena checks (with confirmation)
+- [x] 11. Docs in English (`DP-6: Update docs after silver transform`)
 - [ ] 12. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer
 
 ---
