@@ -99,3 +99,24 @@ def _convert(values: pd.Series, kind: str) -> pd.Series:
         return numbers.astype("int64")
     numbers = numbers.astype("float64")
     return ms_to_kmh(numbers) if kind == "kmh" else numbers
+
+
+# Lviv local time (EET/EEST). The partition date is the local calendar day, the same day the
+# Tourist API's for_date refers to, so the gold layer can join on it directly.
+LVIV_TIMEZONE = "Europe/Kyiv"
+ISO_8601_UTC = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def add_time_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """Add time columns derived from time_nano (epoch ns, UTC), the only reliable timestamp.
+
+    measured_at      tz-aware UTC timestamp (a real timestamp type in Parquet/Athena)
+    measured_at_iso  ISO 8601 text in UTC, e.g. 2022-04-01T00:07:00Z
+    date             Lviv local calendar date, YYYY-MM-DD (the partition value)
+    """
+    measured_at = pd.to_datetime(df["time_nano"], unit="ns", utc=True)
+    return df.assign(
+        measured_at=measured_at,
+        measured_at_iso=measured_at.dt.strftime(ISO_8601_UTC),
+        date=measured_at.dt.tz_convert(LVIV_TIMEZONE).dt.strftime("%Y-%m-%d"),
+    )

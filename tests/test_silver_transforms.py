@@ -202,3 +202,56 @@ def test_cast_does_not_change_input():
     transforms.cast_weather(raw)
 
     pd.testing.assert_frame_equal(raw, before)
+
+
+# --- add_time_columns --------------------------------------------------------------------------
+
+
+def _times(*nanos: int) -> pd.DataFrame:
+    return pd.DataFrame({"time_nano": pd.Series(nanos, dtype="int64")})
+
+
+def test_add_time_columns_adds_utc_timestamp():
+    result = transforms.add_time_columns(_times(1648771620000000000))
+
+    assert result["measured_at"].iloc[0] == pd.Timestamp("2022-04-01 00:07:00", tz="UTC")
+    assert str(result["measured_at"].dt.tz) == "UTC"
+
+
+def test_add_time_columns_adds_iso_8601_text_in_utc():
+    result = transforms.add_time_columns(_times(1648771620000000000))
+
+    assert result["measured_at_iso"].iloc[0] == "2022-04-01T00:07:00Z"
+
+
+def test_add_time_columns_uses_lviv_local_date():
+    result = transforms.add_time_columns(_times(1648771620000000000))
+
+    assert result["date"].iloc[0] == "2022-04-01"
+
+
+def test_add_time_columns_moves_late_utc_evening_to_next_lviv_day():
+    # 2022-04-01 21:07 UTC is 2022-04-02 00:07 in Lviv (EEST, UTC+3).
+    late_evening = pd.Timestamp("2022-04-01 21:07", tz="UTC").value
+
+    result = transforms.add_time_columns(_times(late_evening))
+
+    assert result["measured_at_iso"].iloc[0] == "2022-04-01T21:07:00Z"
+    assert result["date"].iloc[0] == "2022-04-02"
+
+
+def test_add_time_columns_follows_lviv_winter_time():
+    # 2022-01-15 21:30 UTC is 23:30 in Lviv (EET, UTC+2): still the same day.
+    winter_evening = pd.Timestamp("2022-01-15 21:30", tz="UTC").value
+
+    result = transforms.add_time_columns(_times(winter_evening))
+
+    assert result["date"].iloc[0] == "2022-01-15"
+
+
+def test_add_time_columns_does_not_change_input():
+    times = _times(1648771620000000000)
+
+    transforms.add_time_columns(times)
+
+    assert list(times.columns) == ["time_nano"]
