@@ -7,10 +7,14 @@ from aws_cdk import assertions
 
 from infra import data_lake_stack
 from infra.data_lake_stack import (
+    AWS_SDK_PANDAS_LAYER_ARN,
     BRONZE_PREFIX,
     BRONZE_TOURIST_CODE,
     CITY_LOCATION,
+    GLUE_DATABASE,
     MEDALLION_LAYERS,
+    SILVER_PREFIX,
+    SILVER_TRANSFORM_CODE,
     SOURCE_BUCKET_NAME,
     SOURCE_FOLDERS,
     STACK_NAME,
@@ -128,7 +132,7 @@ def test_stack_name_is_unique_to_owner():
 
 def test_log_groups_are_deleted_with_stack(template):
     log_groups = template.find_resources("AWS::Logs::LogGroup")
-    assert len(log_groups) == 3  # BucketDeployment + bronze ingest + bronze tourist
+    assert len(log_groups) == 4  # BucketDeployment + bronze ingest + bronze tourist + silver
     for log_group_id, log_group in log_groups.items():
         assert log_group["DeletionPolicy"] == "Delete"
         # Each Lambda must write to its own stack-owned group, not an implicit orphaned one.
@@ -284,7 +288,8 @@ def test_tourist_config_constants():
 
 def test_tourist_function_is_separate_from_ingest(template):
     assert _tourist_function(template) != _ingest_function(template)
-    template.resource_count_is("AWS::Lambda::Function", 4)  # + auto-delete + BucketDeployment
+    # bronze ingest + bronze tourist + silver transform + auto-delete + BucketDeployment
+    template.resource_count_is("AWS::Lambda::Function", 5)
 
 
 def test_tourist_function_runtime_and_limits(template):
@@ -420,3 +425,164 @@ def test_lambda_asset_ignores_python_bytecode(monkeypatch, tmp_path):
     # Control: a real source change does change the hash.
     (code_dir / "handler.py").write_text("# changed", encoding="utf-8")
     assert _tourist_code_key(monkeypatch, code_dir) != clean
+
+
+# --- Silver transform Lambda ---
+
+SILVER_DATASETS = ("pollution", "weather")
+# Exactly the Glue calls awswrangler makes for to_parquet(dataset=True, mode="overwrite") on a
+# first run and a rerun (traced with moto); no wildcard.
+SILVER_GLUE_ACTIONS = {
+    "glue:GetTable",
+    "glue:CreateTable",
+    "glue:UpdateTable",
+    "glue:GetPartitions",
+    "glue:BatchCreatePartition",
+    "glue:BatchDeletePartition",
+}
+
+
+def _silver_function(template: assertions.Template) -> dict:
+    return _exported_function(template, "SilverTransformFunctionName")
+
+
+def _silver_statements(template: assertions.Template) -> list[dict]:
+    return _role_statements(template, _silver_function(template))
+
+
+def _silver_actions(template: assertions.Template) -> set[str]:
+    return {a for s in _silver_statements(template) for a in _as_list(s["Action"])}
+
+
+def _s3_object_resources(statements: list[dict], action_prefix: str) -> list[str]:
+    return [
+        r
+        for s in statements
+        if any(a.startswith(action_prefix) for a in _as_list(s["Action"]))
+        for r in _resources(s)
+        if r.endswith('/*"]]}')
+    ]
+
+
+def test_silver_config_constants():
+    assert SILVER_PREFIX == "silver"
+    assert SILVER_PREFIX in MEDALLION_LAYERS
+    # Prefixed: the Glue catalog is shared with the other interns in the account.
+    assert GLUE_DATABASE == "nikola_lviv"
+    # Official AWS SDK for pandas layer (AWS-owned publisher account), awswrangler 3.18.0.
+    assert AWS_SDK_PANDAS_LAYER_ARN == (
+        "arn:aws:lambda:eu-north-1:336392948345:layer:AWSSDKPandas-Python312:32"
+    )
+
+
+def test_glue_database_is_created_in_own_account(template):
+    template.has_resource_properties(
+        "AWS::Glue::Database",
+        {"CatalogId": {"Ref": "AWS::AccountId"}, "DatabaseInput": {"Name": GLUE_DATABASE}},
+    )
+
+
+def test_silver_function_runtime_limits_and_layer(template):
+    props = _silver_function(template)["Properties"]
+    assert props["Runtime"] == "python3.12"
+    assert props["Handler"] == "handler.handler"
+    assert props["Timeout"] == 300
+    assert props["MemorySize"] == 1024
+    # The layer is built for x86_64, the Lambda default.
+    assert props.get("Architectures", ["x86_64"]) == ["x86_64"]
+    assert props["Layers"] == [AWS_SDK_PANDAS_LAYER_ARN]
+
+
+def test_silver_asset_contains_only_our_code():
+    # pandas & co. come from the layer; nothing is vendored into the asset.
+    files = sorted(
+        p.relative_to(SILVER_TRANSFORM_CODE).as_posix()
+        for p in SILVER_TRANSFORM_CODE.rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts
+    )
+    assert files == ["__init__.py", "handler.py", "transforms.py"]
+
+
+def test_silver_function_gets_config_from_environment(template):
+    variables = _silver_function(template)["Properties"]["Environment"]["Variables"]
+    assert variables == {
+        "DATA_LAKE_BUCKET": {"Ref": _template_bucket_id(template)},
+        "CITY_LOCATION": CITY_LOCATION,
+        "DATASETS": "pollution,weather",
+        "BRONZE_PREFIX": BRONZE_PREFIX,
+        "SILVER_PREFIX": SILVER_PREFIX,
+        "GLUE_DATABASE": GLUE_DATABASE,
+    }
+
+
+def test_silver_function_has_short_lived_log_group(template):
+    log_group_ref = _silver_function(template)["Properties"]["LoggingConfig"]["LogGroup"]["Ref"]
+    log_group = template.find_resources("AWS::Logs::LogGroup")[log_group_ref]
+    assert log_group["Properties"]["RetentionInDays"] == 7
+
+
+def test_silver_uses_only_s3_and_glue(template):
+    services = {a.split(":")[0] for a in _silver_actions(template)}
+    assert services == {"s3", "glue"}
+
+
+def test_silver_reads_only_bronze_pollution_and_weather(template):
+    read_resources = _s3_object_resources(_silver_statements(template), "s3:GetObject")
+    bronze = {f'/{BRONZE_PREFIX}/{d}/*"]]}}' for d in SILVER_DATASETS}
+    silver = {f'/{SILVER_PREFIX}/{d}/*"]]}}' for d in SILVER_DATASETS}
+    assert read_resources
+    assert all(any(r.endswith(p) for p in bronze | silver) for r in read_resources)
+    assert all(any(r.endswith(p) for r in read_resources) for p in bronze)
+
+
+def test_silver_writes_and_deletes_only_silver_tables(template):
+    allowed = {f'/{SILVER_PREFIX}/{d}/*"]]}}' for d in SILVER_DATASETS}
+    for action in ("s3:PutObject", "s3:DeleteObject"):
+        resources = _s3_object_resources(_silver_statements(template), action)
+        assert resources, action
+        assert all(any(r.endswith(p) for p in allowed) for r in resources), action
+        assert all(any(r.endswith(p) for r in resources) for p in allowed), action
+
+
+def test_silver_never_touches_the_source_bucket(template):
+    for statement in _silver_statements(template):
+        for resource in _resources(statement):
+            assert SOURCE_BUCKET_NAME not in resource
+
+
+def test_silver_glue_actions_are_exact_and_scoped(template):
+    glue_statements = [
+        s
+        for s in _silver_statements(template)
+        if any(a.startswith("glue:") for a in _as_list(s["Action"]))
+    ]
+    actions = {a for s in glue_statements for a in _as_list(s["Action"])}
+    assert actions == SILVER_GLUE_ACTIONS
+    resources = [r for s in glue_statements for r in _resources(s)]
+    suffixes = (':catalog"', f':database/{GLUE_DATABASE}"', f':table/{GLUE_DATABASE}/*"')
+    assert all(r.endswith(suffixes) for r in [r.rstrip("]}") for r in resources])
+    assert len(resources) == 3
+
+
+def test_silver_glue_arns_do_not_embed_the_account_id():
+    fake_account = "111122223333"
+    stack = DataLakeStack(
+        cdk.App(), STACK_NAME, env=cdk.Environment(account=fake_account, region="eu-north-1")
+    )
+    env_template = assertions.Template.from_stack(stack)
+    glue_resources = [
+        r
+        for s in _silver_statements(env_template)
+        if any(a.startswith("glue:") for a in _as_list(s["Action"]))
+        for r in _resources(s)
+    ]
+    assert glue_resources
+    for resource in glue_resources:
+        assert fake_account not in resource
+        assert '{"Ref": "AWS::AccountId"}' in resource
+    database = next(iter(env_template.find_resources("AWS::Glue::Database").values()))
+    assert database["Properties"]["CatalogId"] == {"Ref": "AWS::AccountId"}
+
+
+def test_silver_function_name_is_exported(template):
+    assert len(template.find_outputs("SilverTransformFunctionName")) == 1
