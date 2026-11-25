@@ -24,10 +24,16 @@ predlog JOIN-a). Specifikacija tekućeg zadatka je u `tasks/DP-<broj>.md`.
 - `src/` — Python kod pipeline-a:
   - `download_sample.py` — uzorak iz S3 + Tourist API sa retry-jem;
   - `bronze_ingest/handler.py` — Lambda koja kopira Lviv `pollution/` i `weather/` fajlove u
-    `bronze/<folder>/<lokacija>/<DD-MM-YYYY>/<fajl>` i preskače postojeće (konfiguracija kroz env varijable).
+    `bronze/<folder>/<lokacija>/<DD-MM-YYYY>/<fajl>` i preskače postojeće (konfiguracija kroz env varijable);
+  - `bronze_tourist/handler.py` — Lambda koja za event `{"date": "YYYY-MM-DD"}` poziva Tourist API
+    (token iz Secrets Manager-a, retry 4×, bez praćenja redirect-a) i snima sirov odgovor u
+    `bronze/tourist/YYYY-MM-DD.json`; postojeći fajl preskače osim uz `"overwrite": true`;
+  - `backfill_tourist.py` — poziva tourist Lambdu za svaki datum iz `bronze/pollution/`
+    (podrazumevano dry run, `--run` za izvršavanje).
 - `tests/` — moto testovi za kod iz `src/`.
 - `infra/` — CDK aplikacija: stack `NikolaDataLakeStack` (`infra/infra/data_lake_stack.py`) sa S3
-  data lake bucket-om (`bronze/`, `silver/`, `gold/`) i bronze ingest Lambdom; testovi u `infra/tests/unit/`.
+  data lake bucket-om (`bronze/`, `silver/`, `gold/`), bronze ingest i bronze tourist Lambdom;
+  testovi u `infra/tests/unit/`.
 - `pyproject.toml` (koren) — ruff i pytest konfiguracija; jedan `.venv/` u korenu repoa.
 - `docs/` — dokumentacija o podacima; `tasks/` — specifikacije zadataka.
 - `data/` — lokalni keš preuzetih podataka, van gita.
@@ -43,7 +49,7 @@ pytest infra/tests/unit/test_data_lake_stack.py::test_name   # jedan test
 ruff check .                            # lint (--fix za automatske ispravke)
 ruff format .                           # formatiranje (--check u proveri)
 $env:AWS_PROFILE = "nikola"             # PowerShell; bash: export AWS_PROFILE=nikola
-cdk synth                               # iz infra/
+cdk synth                               # iz infra/ (PowerShell; u Git Bash-u activate pokvari PATH)
 cdk diff                                # iz infra/ — obavezno pre deploy/destroy
 cdk deploy NikolaDataLakeStack          # iz infra/
 cdk destroy NikolaDataLakeStack         # iz infra/
@@ -52,6 +58,10 @@ python src/download_sample.py [-n 10] [--date 2022-04-01]
 # prvo pokretanje traje ~6 min, zato --cli-read-timeout 0
 aws cloudformation describe-stacks --stack-name NikolaDataLakeStack --query "Stacks[0].Outputs"
 aws lambda invoke --function-name <BronzeIngestFunctionName> --cli-read-timeout 0 out.json
+# Tourist Lambda za jedan datum (output BronzeTouristFunctionName), pa backfill svih pollution datuma
+aws lambda invoke --function-name <BronzeTouristFunctionName> --cli-binary-format raw-in-base64-out --payload '{"date":"2022-04-01"}' out.json
+python src/backfill_tourist.py          # dry run: lista datuma
+python src/backfill_tourist.py --run    # poziva Lambdu po datumu; postojeći fajlovi se preskaču
 ```
 
 Pre commita moraju proći `ruff check .`, `ruff format --check .` i `pytest`.
