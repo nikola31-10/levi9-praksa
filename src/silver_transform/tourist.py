@@ -77,7 +77,7 @@ def tourist_to_silver(raw: pd.DataFrame) -> tuple[pd.DataFrame, QualityReport]:
 
     Dropped (reason):
         empty                  city, count or for_date missing or blank
-        invalid_type           city is not text, or the count is not a whole number (bool, float, text)
+        invalid_type           city is not text, or the count is not an int (bool, float, text)
         date_mismatch          for_date differs from the date in the file name
         out_of_range           negative count (zero is a valid count)
         conflicting_duplicate  one city has different counts on one day: all of them are dropped,
