@@ -480,3 +480,42 @@ def test_only_rejected_tourist_files_fails_without_writing(aws):
 def test_empty_tourist_prefix_raises(aws):
     with pytest.raises(ValueError, match="No bronze files"):
         _run(aws, "tourist")
+
+
+# --- review findings (code review + security audit) --------------------------------------------
+
+
+def test_tourist_file_in_a_subfolder_is_rejected_not_read(aws, caplog):
+    # A stray copy (bronze/tourist/x/2022-04-01.json) with a different count used to turn the
+    # real day into a conflicting duplicate and drop it for every city.
+    _bronze_tourist(aws)
+    aws.put_object(
+        Bucket=BUCKET,
+        Key="bronze/tourist/backup/2022-04-01.json",
+        Body=json.dumps(
+            {"for_date": "2022-04-01", "info": [{"name": "Lviv", "estimated_no_people": 999}]}
+        ).encode(),
+    )
+    caplog.set_level(logging.INFO)
+
+    summary = _run(aws, "tourist")
+
+    assert (summary["files"], summary["files_rejected"], summary["rows_out"]) == (3, 1, 4)
+    assert summary["dropped"] == {}
+    assert any("backup/2022-04-01.json" in r.getMessage() for r in caplog.records)
+
+
+def test_tourist_file_that_cannot_be_fetched_is_rejected(aws, monkeypatch, caplog):
+    # E.g. deleted between listing and reading, or encrypted with a key the role cannot use.
+    _bronze_tourist(aws)
+    listed = silver.list_keys
+    monkeypatch.setattr(
+        silver, "list_keys", lambda *args: [*listed(*args), "bronze/tourist/2022-04-09.json"]
+    )
+    caplog.set_level(logging.INFO)
+
+    summary = _run(aws, "tourist")
+
+    assert (summary["files"], summary["files_rejected"], summary["rows_out"]) == (3, 1, 4)
+    rejected = [r.getMessage() for r in caplog.records if "2022-04-09.json" in r.getMessage()]
+    assert rejected and "NoSuchKey" in rejected[0]

@@ -73,7 +73,18 @@ NULLABLE_COLUMNS = frozenset({"pm1_0"})
 # deliberately wide (world records, not Lviv-typical values): a row outside them is an error in
 # the source, not unusual weather.
 _TEMPERATURE_C = (-90.0, 60.0)
-_COMMON_RANGES = {"latitude": (-90.0, 90.0), "longitude": (-180.0, 180.0)}
+# time_nano decides the partition date: a value outside these years would create a partition no
+# other source joins (0 -> 1970-01-01), or overflow when converted to Lviv time (year 2262+).
+# Fixed bounds keep the function pure; the real data is from 2022.
+TIME_NANO_RANGE = (
+    pd.Timestamp("2015-01-01", tz="UTC").value,
+    pd.Timestamp("2100-01-01", tz="UTC").value,
+)
+_COMMON_RANGES = {
+    "latitude": (-90.0, 90.0),
+    "longitude": (-180.0, 180.0),
+    "time_nano": TIME_NANO_RANGE,
+}
 POLLUTION_RANGES = {
     **_COMMON_RANGES,
     # ug/m3; concentrations cannot be negative, and 1000 is far above any reading in the data.

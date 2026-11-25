@@ -216,3 +216,51 @@ def test_count_too_large_for_int64_is_dropped_not_crashing():
     table, report = _silver((KEY, _body([LVIV, {"name": "Kyiv", "estimated_no_people": 10**30}])))
 
     _assert_only_lviv_kept(table, report, "invalid_type")
+
+
+# --- review findings (code review + security audit) --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"name": "\ud800", "estimated_no_people": 1},  # lone surrogate: valid JSON, not valid text
+        {"name": "Kyiv", "estimated_no_people": "\ud800"},
+        {"name": "Ky\x00iv", "estimated_no_people": 1},  # control character inside the name
+        {"name": "\u202eviyK", "estimated_no_people": 1},  # right-to-left override
+        {"name": "K" * 101, "estimated_no_people": 1},  # longer than any city name
+    ],
+)
+def test_city_or_count_that_is_not_valid_text_is_dropped_not_crashing(bad):
+    body = json.dumps({"for_date": "2022-04-01", "info": [LVIV, bad]}).encode("ascii")
+
+    table, report = _silver((KEY, body))
+
+    _assert_only_lviv_kept(table, report, "invalid_type")
+
+
+def test_for_date_that_is_not_valid_text_is_dropped_not_crashing():
+    body = json.dumps({"for_date": "\ud800", "info": [LVIV]}).encode("ascii")
+
+    table, report = _silver((KEY, _body([LVIV])), ("bronze/tourist/2022-04-02.json", body))
+
+    assert table["date"].tolist() == ["2022-04-01"]
+    assert report.as_dict()["dropped"] == {"date_mismatch": 1}
+
+
+def test_trailing_newline_in_city_is_fixed_like_other_whitespace():
+    table, _ = _silver((KEY, _body([{"name": "Lviv\n", "estimated_no_people": 1}])))
+
+    assert table["city"].tolist() == ["Lviv"]
+
+
+def test_parse_wraps_python_json_errors_in_its_own_message():
+    # Python's own text (e.g. the 4300-digit int limit) must not be what gets logged.
+    body = b'{"for_date": "2022-04-01", "info": [{"name": "Lviv", "estimated_no_people": ' + (
+        b"9" * 5000 + b"}]}"
+    )
+
+    with pytest.raises(ValueError, match="not UTF-8 JSON") as error:
+        tourist.parse_tourist_file(KEY, body)
+
+    assert "4300" not in str(error.value)

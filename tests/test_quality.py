@@ -167,3 +167,11 @@ def test_non_numeric_integer_flags_values_outside_int64():
     # 2**63 - 1 is not exactly representable as float64, so it is rejected too: no real value is
     # anywhere near it (time_nano today is ~1.6e18).
     assert non_numeric(raw, ["a"], integer=True).tolist() == [True, True, True, False]
+
+
+def test_empty_values_handles_text_that_is_not_valid_unicode():
+    # A lone surrogate from JSON ("\ud800") cannot be encoded; converting it to a pandas string
+    # used to raise UnicodeEncodeError and fail the whole run.
+    raw = pd.DataFrame({"a": ["\ud800", "", None, 5]}, dtype=object)
+
+    assert empty_values(raw, ["a"]).tolist() == [False, True, True, False]

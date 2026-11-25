@@ -30,6 +30,7 @@ import awswrangler as wr
 import boto3
 import pandas as pd
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
 import tourist
 import transforms
@@ -95,22 +96,31 @@ def read_raw(s3, bucket: str, keys: list[str]) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def read_tourist(s3, bucket: str, keys: list[str]) -> tuple[pd.DataFrame, list[str]]:
+def read_tourist(s3, bucket: str, keys: list[str], prefix: str) -> tuple[pd.DataFrame, list[str]]:
     """Read bronze tourist JSON files; return their raw rows and the keys of rejected files.
 
-    A file that is too large or not a tourist response is skipped (logged with its key only,
-    never its content) instead of failing the run: the other days are still good.
+    Only files directly under the prefix are read: a stray copy in a sub-folder would otherwise
+    turn the real day into a conflicting duplicate. A file that is nested, cannot be fetched, is
+    too large or is not a tourist response is skipped (logged with its key only, never its
+    content) instead of failing the run: the other days are still good.
     """
 
+    def reject(key: str, reason: str) -> None:
+        logger.warning(json.dumps({"event": "silver_rejected_file", "key": key, "reason": reason}))
+
     def read_one(key: str) -> pd.DataFrame | None:
+        if "/" in key[len(prefix) :]:
+            reject(key, f"Tourist file is not directly under {prefix!r}")
+            return None
         try:
             return tourist.parse_tourist_file(key, read_object(s3, bucket, key))
         except ValueError as error:
             # The message is ours (key, size or shape), never the file content.
-            logger.warning(
-                json.dumps({"event": "silver_rejected_file", "key": key, "reason": str(error)})
-            )
-            return None
+            reject(key, str(error))
+        except ClientError as error:
+            # E.g. deleted since the listing, or encrypted with a key the role cannot use.
+            reject(key, f"S3 error {error.response['Error'].get('Code', 'Unknown')}")
+        return None
 
     with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
         frames = dict(zip(keys, pool.map(read_one, keys), strict=True))
@@ -148,7 +158,7 @@ def transform_dataset(
         raise ValueError(f"No bronze files for {dataset!r} under {prefix!r}")
 
     if dataset == TOURIST_DATASET:
-        raw, rejected = read_tourist(s3, bucket, keys)
+        raw, rejected = read_tourist(s3, bucket, keys, prefix)
         silver, report = tourist.tourist_to_silver(raw)
     else:
         rejected = []

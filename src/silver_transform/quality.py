@@ -48,14 +48,22 @@ class QualityReport:
 def empty_values(
     raw: pd.DataFrame, columns: Sequence[str], null_text: str | None = None
 ) -> pd.Series:
-    """Rows where any listed column is missing, blank, or equal to the source's null marker."""
+    """Rows where any listed column is missing, blank, or equal to the source's null marker.
+
+    Checked value by value instead of converting the column to a pandas string: that conversion
+    fails on text that is not valid Unicode (e.g. a lone surrogate from JSON) and would take the
+    whole run down instead of leaving the row to a later type check.
+    """
+    blank = {"", null_text} if null_text is not None else {""}
+
+    def is_empty(value) -> bool:
+        if isinstance(value, str):
+            return value.strip() in blank
+        return value is None or value is pd.NA or (isinstance(value, float) and np.isnan(value))
+
     bad = pd.Series(False, index=raw.index)
     for column in columns:
-        values = raw[column]
-        text = values.astype("str").str.strip()
-        bad |= values.isna() | (text == "")
-        if null_text is not None:
-            bad |= text == null_text
+        bad |= raw[column].map(is_empty, na_action=None).astype("bool")
     return bad
 
 

@@ -43,9 +43,11 @@ def parse_tourist_file(key: str, body: bytes) -> pd.DataFrame:
 
     try:
         data = json.loads(body.decode("utf-8"))
-    # RecursionError: deeply nested JSON ("[[[[..."), which fits easily under the size cap.
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
-        raise ValueError(f"Tourist file is not UTF-8 JSON: {key!r}") from error
+    # ValueError covers bad UTF-8, bad JSON and Python's own limits (e.g. ints over 4300 digits);
+    # RecursionError: deeply nested JSON ("[[[[..."), which fits easily under the size cap. Only
+    # our message (with the key) is raised, so nothing from the file reaches the log.
+    except (ValueError, RecursionError):
+        raise ValueError(f"Tourist file is not UTF-8 JSON: {key!r}") from None
     info = data.get("info") if isinstance(data, dict) else None
     if not isinstance(info, list) or not all(isinstance(item, dict) for item in info):
         raise ValueError(f"Tourist file has no list of city objects in 'info': {key!r}")
@@ -70,8 +72,27 @@ def _is_count(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and abs(value) < INT64_LIMIT
 
 
+# Longer than any real city name; also keeps a hostile ~64 KiB "name" out of silver.
+MAX_CITY_LENGTH = 100
+
+
+def _is_city(value) -> bool:
+    """Text that can be stored and shown safely: valid Unicode (no lone surrogates, which JSON
+    allows but UTF-8 does not), no control or invisible formatting characters (e.g. NUL, the
+    right-to-left override), and not longer than any city name. Surrounding whitespace is fixed
+    later, so it is ignored here."""
+    if not isinstance(value, str):
+        return False
+    name = value.strip()
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return len(name) <= MAX_CITY_LENGTH and name.isprintable()
+
+
 def _wrong_types(raw: pd.DataFrame) -> pd.Series:
-    return ~raw["city"].map(lambda v: isinstance(v, str)) | ~raw[COUNT].map(_is_count)
+    return ~raw["city"].map(_is_city).astype("bool") | ~raw[COUNT].map(_is_count).astype("bool")
 
 
 def tourist_to_silver(raw: pd.DataFrame) -> tuple[pd.DataFrame, QualityReport]:
@@ -79,7 +100,8 @@ def tourist_to_silver(raw: pd.DataFrame) -> tuple[pd.DataFrame, QualityReport]:
 
     Dropped (reason):
         empty                  city, count or for_date missing or blank
-        invalid_type           city is not text, or the count is not an int (bool, float, text)
+        invalid_type           city is not valid printable text of <= 100 characters, or the
+                               count is not an int64 (bool, float, text, too large)
         date_mismatch          for_date differs from the date in the file name
         out_of_range           negative count (zero is a valid count)
         conflicting_duplicate  one city has different counts on one day: all of them are dropped,

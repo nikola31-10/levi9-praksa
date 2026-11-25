@@ -588,3 +588,24 @@ def test_to_silver_drops_integer_too_large_for_int64(column):
     table, report = transforms.to_silver(raw, "weather")
 
     _assert_only_good_row_kept(table, report, "non_numeric")
+
+
+# --- review findings (code review + security audit) --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "time_nano",
+    [
+        "0",  # 1970-01-01: would create a partition no other source joins
+        "-1",
+        "9223372036854775000",  # year 2262: overflows when converted to Lviv time
+        str(pd.Timestamp("2200-01-01", tz="UTC").value),
+    ],
+)
+def test_to_silver_drops_implausible_time_nano(time_nano):
+    bad = {**WEATHER_RAW, "time_nano": time_nano}
+    raw = _raw_files((WEATHER_RAW, GOOD_DELIVERY), (bad, GOOD_DELIVERY))
+
+    table, report = transforms.to_silver(raw, "weather")
+
+    _assert_only_good_row_kept(table, report, "out_of_range")
