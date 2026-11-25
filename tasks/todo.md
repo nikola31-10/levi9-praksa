@@ -4,11 +4,11 @@
 - [x] 2. Bad-row tests for pollution, weather and tourist — written first, shown red (committed with 3 and 4)
 - [x] 3. Pollution/weather checks in `to_silver` — green (`DP-7: Drop and count bad pollution and weather rows`)
 - [x] 4. `tourist.py` — green (`DP-7: Add tourist silver transformation with quality checks`)
-- [ ] Checkpoint A: suite green, sample reports shown to the user
-- [ ] 5. Handler: tourist reader, zero-rows guard, quality log line — red → green (`DP-7: Build silver tourist table and log quality counts`)
-- [ ] 6. CDK: tourist dataset + IAM — red → green (`DP-7: Grant silver Lambda the tourist paths`)
-- [ ] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user
-- [ ] 7. `cdk diff` → deploy → invoke → CloudWatch + Athena checks (with confirmation)
+- [x] Checkpoint A: suite green, sample reports shown to the user (approved)
+- [x] 5. Handler: tourist reader, zero-rows guard, quality log line — red → green (`DP-7: Build silver tourist table and log quality counts`)
+- [x] 6. CDK: tourist dataset + IAM — red → green (`DP-7: Grant silver Lambda the tourist paths`)
+- [x] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user (approved)
+- [x] 7. `cdk diff` → deploy → invoke → CloudWatch + Athena checks (with confirmation) — all as expected
 - [ ] 8. Docs in English (`DP-7: Update docs after silver tourist and quality checks`)
 - [ ] 9. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer
 

@@ -88,13 +88,35 @@ Move the tourist data into silver and add data quality checks, so that bad data 
 
 ## Acceptance criteria
 
-- [ ] `silver/tourist/` holds one row per city + day, written with `wr.s3.to_parquet(dataset=True,
+- [x] `silver/tourist/` holds one row per city + day, written with `wr.s3.to_parquet(dataset=True,
       partition_cols=["date"], database="nikola_lviv", table="tourist")`; Athena shows 240 rows, 48 dates, no
       duplicate `(city, date)`.
-- [ ] Pollution, weather and tourist are checked for empty values, values that make no sense and duplicates;
+- [x] Pollution, weather and tourist are checked for empty values, values that make no sense and duplicates;
       bad rows are dropped, not written.
-- [ ] Every run logs, per dataset, rows in / rows out / rows dropped (by reason) in CloudWatch.
-- [ ] Tests contain at least one deliberately bad row for each source, written (and shown failing) before the checks.
-- [ ] Least-privilege IAM for the new tourist paths; `cdk diff` touches only our resources.
-- [ ] `ruff check`, `ruff format --check` and `pytest` pass.
+- [x] Every run logs, per dataset, rows in / rows out / rows dropped (by reason) in CloudWatch.
+- [x] Tests contain at least one deliberately bad row for each source, written (and shown failing) before the checks.
+- [x] Least-privilege IAM for the new tourist paths; `cdk diff` touches only our resources.
+- [x] `ruff check`, `ruff format --check` and `pytest` pass.
 - [ ] Commit messages are `DP-7: ...`; the PR to `develop` is open with the review report and the control-question answer.
+      *(Ticked in the first commit of the next ticket, once the PR is open.)*
+
+## Result
+
+- `SilverTransformFunction` now rebuilds `pollution`, `weather` and the new `tourist` table in one invoke
+  (`DATASETS=pollution,weather,tourist`). `cdk diff` changed only our Lambda (code + env) and its IAM policy
+  (`bronze/tourist/*` read, `silver/tourist/*` put/delete).
+- First run (2026-11-25): 81 s, 360 MB of 1024 MB, no warnings. CloudWatch `silver_quality` lines:
+  pollution 2059 → 1031 (`duplicate: 1028`), weather 2060 → 1031 (`duplicate: 1029`), tourist 48 files,
+  240 → 240 (nothing dropped, 0 files rejected). No real row is bad today.
+- Athena: `tourist` 240 rows, 48 dates, 5 cities, `count(DISTINCT city, date) = 240`, types
+  `varchar`/`bigint`/`date`; Lviv 18 412 – 43 348 (43 348 on 2022-04-24, as in the API profile);
+  `pollution`/`weather` still 1031 rows = 1031 distinct hours, 48 dates; all 48 Lviv weather dates join a
+  tourist row.
+- Behavior change from DP-6: a bad value no longer fails the whole run — the row is dropped and counted
+  (rules, drop-vs-fix table and log format in `docs/data-profile.md` §7). Contract problems and "no valid row
+  left" still fail before writing. A gap found in DP-6: `"None"` became null in every numeric column; now only
+  in `pm1_0`.
+- Security pass: three ways a single hostile value could still fail the whole run were found and fixed
+  test-first (deeply nested tourist JSON → `RecursionError`; integers outside int64 in tourist counts and in
+  CSV int columns → `OverflowError`). Follow-ups: L4 from DP-6 (`s3:List*` on the bucket) and an optional
+  "too many rows dropped" threshold (today only the `WARNING` log line).
