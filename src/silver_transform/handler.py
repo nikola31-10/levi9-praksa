@@ -95,7 +95,7 @@ def transform_dataset(
         # Overwriting silver with an empty table must never happen silently.
         raise ValueError(f"No bronze files for {dataset!r} at {location!r}")
 
-    silver = transforms.to_silver(read_raw(s3, bucket, keys), dataset)
+    silver, _report = transforms.to_silver(read_raw(s3, bucket, keys), dataset)
 
     wr.s3.to_parquet(
         df=silver,

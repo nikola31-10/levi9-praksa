@@ -356,7 +356,7 @@ def test_to_silver_weather_dedups_types_and_orders_columns():
         (hour_2, "2022-04-01 01:20:43"),
     )
 
-    result = transforms.to_silver(raw, "weather")
+    result, _ = transforms.to_silver(raw, "weather")
 
     assert list(result.columns) == [
         "location",
@@ -389,7 +389,7 @@ def test_to_silver_pollution_keeps_one_row_per_hour():
         (POLLUTION_RAW, "2022-04-01 00:50:43"),
     )
 
-    result = transforms.to_silver(raw, "pollution")
+    result, _ = transforms.to_silver(raw, "pollution")
 
     assert len(result) == 1
     assert list(result.columns)[-1] == "date"
@@ -429,3 +429,147 @@ def test_cast_rejects_empty_text_column():
 
     with pytest.raises(ValueError, match="location_name"):
         transforms.cast_pollution(raw)
+
+
+# --- data quality: deliberately bad rows (DP-7) ------------------------------------------------
+# Every test mixes one good row with one bad row: the good row must reach silver, the bad one must
+# be dropped and counted under its reason, and rows_in == rows_out + rows_dropped.
+
+GOOD_DELIVERY = "2022-04-01 00:20:43"
+HOUR_2_NANO = "1648775220000000000"  # 2022-04-01 01:07 UTC, one hour after the rows above
+
+
+def _good_and_bad(good: dict, bad: dict) -> pd.DataFrame:
+    """A good row and a bad row for two different hours (so neither is a duplicate)."""
+    return _raw_files((good, GOOD_DELIVERY), ({**bad, "time_nano": HOUR_2_NANO}, GOOD_DELIVERY))
+
+
+def _assert_only_good_row_kept(table: pd.DataFrame, report, reason: str) -> None:
+    assert table["time_nano"].tolist() == [1648771620000000000]
+    assert report.as_dict() == {
+        "rows_in": 2,
+        "rows_out": 1,
+        "rows_dropped": 1,
+        "dropped": {reason: 1},
+    }
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "reason"),
+    [
+        ("measurement_pm25Atmo", "-1.0", "out_of_range"),  # a negative concentration
+        ("measurement_pm100Atmo", "5000", "out_of_range"),  # far above any real PM10 reading
+        ("measurement_pm100Atmo", "abc", "non_numeric"),
+        ("measurement_pm25Atmo", "None", "empty"),  # only pm1_0 may be "None"
+        ("measurement_pm25Atmo", "", "empty"),
+        ("location_name", "", "empty"),
+        ("location_latitude", "123.0", "out_of_range"),
+    ],
+)
+def test_to_silver_pollution_drops_bad_row(column, value, reason):
+    raw = _good_and_bad(POLLUTION_RAW, {**POLLUTION_RAW, column: value})
+
+    table, report = transforms.to_silver(raw, "pollution")
+
+    _assert_only_good_row_kept(table, report, reason)
+
+
+def test_to_silver_pollution_keeps_null_pm1_0():
+    # pm1_0 is "None" in every real row: emptiness there is expected, not a bad row.
+    raw = _raw_files((POLLUTION_RAW, GOOD_DELIVERY))
+
+    table, report = transforms.to_silver(raw, "pollution")
+
+    assert len(table) == 1
+    assert math.isnan(table["pm1_0"].iloc[0])
+    assert report.rows_dropped == 0
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "reason"),
+    [
+        ("weather_humidity", "140", "out_of_range"),  # humidity is a percentage
+        ("weather_clouds", "-5", "out_of_range"),
+        ("weather_windDeg", "361", "out_of_range"),
+        ("weather_windSpeed", "-0.5", "out_of_range"),
+        ("weather_pressure", "200", "out_of_range"),
+        ("weather_temperature", "75", "out_of_range"),  # hotter than any place on Earth
+        ("weather_temperature", "warm", "non_numeric"),
+        ("weather_pressure", "995.5", "non_numeric"),  # an integer column
+        ("weather_temperature", "nan", "non_numeric"),
+        ("weather_temperature", "None", "empty"),  # "None" may not become a null temperature
+        ("weather_windGust", " ", "empty"),
+    ],
+)
+def test_to_silver_weather_drops_bad_row(column, value, reason):
+    raw = _good_and_bad(WEATHER_RAW, {**WEATHER_RAW, column: value})
+
+    table, report = transforms.to_silver(raw, "weather")
+
+    _assert_only_good_row_kept(table, report, reason)
+
+
+def test_to_silver_weather_drops_row_from_file_without_a_column():
+    # pd.concat fills a column missing from one file with NaN: that row has an empty value.
+    good = _raw_files((WEATHER_RAW, GOOD_DELIVERY))
+    bad = _raw_files(({**WEATHER_RAW, "time_nano": HOUR_2_NANO}, GOOD_DELIVERY)).drop(
+        columns=["weather_windGust"]
+    )
+    raw = pd.concat([good, bad], ignore_index=True)
+
+    table, report = transforms.to_silver(raw, "weather")
+
+    _assert_only_good_row_kept(table, report, "empty")
+
+
+def test_to_silver_counts_removed_duplicates():
+    raw = _raw_files(
+        ({**WEATHER_RAW, "weather_temperature": "6.02"}, "2022-04-01 00:50:43"),
+        (WEATHER_RAW, "2022-04-01 00:20:43"),
+    )
+
+    table, report = transforms.to_silver(raw, "weather")
+
+    assert table["temperature"].tolist() == [6.02]
+    assert report.as_dict()["dropped"] == {"duplicate": 1}
+
+
+def test_to_silver_counts_each_dropped_row_once_across_reasons():
+    raw = _raw_files(
+        (WEATHER_RAW, "2022-04-01 00:20:43"),
+        (WEATHER_RAW, "2022-04-01 00:50:43"),  # duplicate of the first
+        ({**WEATHER_RAW, "time_nano": HOUR_2_NANO, "weather_humidity": ""}, GOOD_DELIVERY),
+        (
+            {**WEATHER_RAW, "time_nano": "1648778820000000000", "weather_clouds": "101"},
+            GOOD_DELIVERY,
+        ),
+    )
+
+    table, report = transforms.to_silver(raw, "weather")
+
+    assert len(table) == 1
+    assert report.as_dict() == {
+        "rows_in": 4,
+        "rows_out": 1,
+        "rows_dropped": 3,
+        "dropped": {"empty": 1, "out_of_range": 1, "duplicate": 1},
+    }
+
+
+def test_to_silver_with_only_bad_rows_returns_empty_table():
+    # The handler refuses to write an empty table; the pure function just reports it.
+    raw = _raw_files(({**POLLUTION_RAW, "measurement_pm25Atmo": "-1"}, GOOD_DELIVERY))
+
+    table, report = transforms.to_silver(raw, "pollution")
+
+    assert table.empty
+    assert list(table.columns)[-1] == "date"
+    assert report.as_dict()["dropped"] == {"out_of_range": 1}
+
+
+def test_cast_rejects_none_text_in_non_nullable_column():
+    # Bad rows are removed before casting; if one slips through, casting must still fail loudly.
+    raw = _raw({**WEATHER_RAW, "weather_temperature": "None"})
+
+    with pytest.raises(ValueError, match="weather_temperature"):
+        transforms.cast_weather(raw)
