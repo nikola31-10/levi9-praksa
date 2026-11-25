@@ -35,6 +35,8 @@ logger.setLevel(logging.INFO)
 
 # Thousands of tiny (~400 B) objects: reading them is latency-bound, so fetch in parallel.
 READ_WORKERS = 16
+# Real bronze files are ~0.3-0.4 KB; anything far larger is a bad delivery, not a measurement.
+MAX_BRONZE_OBJECT_BYTES = 64 * 1024
 
 
 def s3_client():
@@ -56,7 +58,16 @@ def read_raw(s3, bucket: str, keys: list[str]) -> pd.DataFrame:
     """Read bronze CSV files as text and add each file's delivery time (for deduplication)."""
 
     def read_one(key: str) -> pd.DataFrame:
-        body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+        response = s3.get_object(Bucket=bucket, Key=key)
+        # Checked before reading the body, so a bad delivery cannot exhaust memory (and fails
+        # the run before silver is touched).
+        if response["ContentLength"] > MAX_BRONZE_OBJECT_BYTES:
+            response["Body"].close()
+            raise ValueError(
+                f"Bronze object too large ({response['ContentLength']} bytes > "
+                f"{MAX_BRONZE_OBJECT_BYTES}): {key!r}"
+            )
+        body = response["Body"].read()
         # Text only (dtype=str, no NA guessing): all typing happens in the tested transforms.
         frame = pd.read_csv(io.BytesIO(body), dtype=str, keep_default_na=False)
         frame[transforms.DELIVERED_AT] = transforms.parse_delivery_time(key)

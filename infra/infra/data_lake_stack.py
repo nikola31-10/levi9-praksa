@@ -198,6 +198,9 @@ class DataLakeStack(Stack):
             # ~4 100 small parallel reads + two Parquet/Glue writes; pandas needs the memory.
             timeout=Duration.minutes(5),
             memory_size=1024,
+            # mode="overwrite" deletes and rewrites silver/ and its Glue partitions: never two
+            # runs at once (a second invoke is throttled instead of racing the first).
+            reserved_concurrent_executions=1,
             environment={
                 "DATA_LAKE_BUCKET": bucket.bucket_name,
                 "CITY_LOCATION": CITY_LOCATION,

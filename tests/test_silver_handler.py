@@ -229,3 +229,22 @@ def test_s3_client_pool_fits_all_read_workers(aws):
     client = silver.s3_client()
 
     assert client.meta.config.max_pool_connections >= silver.READ_WORKERS
+
+
+def test_oversized_bronze_file_fails_before_silver_is_touched(aws):
+    # Real bronze files are ~0.3-0.4 KB; a huge object (bad delivery) x 16 reader threads could
+    # exhaust the Lambda's memory, so anything over the cap is rejected before reading it.
+    _bronze_pollution(aws)
+    _run(aws, "pollution")
+    before = _silver_keys(aws, "pollution")
+    aws.put_object(
+        Bucket=BUCKET,
+        Key=f"bronze/pollution/{LOCATION}/02-04-2022/levi9-hack9-pollution-firehose-2-"
+        "2022-04-02-00-20-43-0000aaaa-bbbb-cccc-dddd-eeeeffff0000",
+        Body=b"x" * (silver.MAX_BRONZE_OBJECT_BYTES + 1),
+    )
+
+    with pytest.raises(ValueError, match="too large"):
+        _run(aws, "pollution")
+
+    assert _silver_keys(aws, "pollution") == before

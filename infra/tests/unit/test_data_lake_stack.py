@@ -599,3 +599,9 @@ def test_silver_write_and_delete_are_plain_object_actions(template):
     ]
     actions = {a for s in silver_statements for a in _as_list(s["Action"])}
     assert actions == {"s3:PutObject", "s3:DeleteObject"}
+
+
+def test_silver_runs_never_overlap(template):
+    # mode="overwrite" deletes and rewrites silver/<dataset>/ and its Glue partitions; two
+    # overlapping runs would race on them, so at most one invocation may run at a time.
+    assert _silver_function(template)["Properties"]["ReservedConcurrentExecutions"] == 1

@@ -266,5 +266,6 @@ before anything is written.
 
 **Known limitations:** `mode="overwrite"` first deletes `silver/<dataset>/` and then writes, so a run that
 fails in between leaves the table empty or partial until the next run (silver is always rebuildable from
-bronze, and old versions remain in the versioned bucket). Runs must not overlap (no reserved concurrency
-yet), and every run leaves noncurrent versions behind (no lifecycle rule yet).
+bronze, and old versions remain in the versioned bucket). Runs never overlap (reserved concurrency 1; a
+second invoke is throttled). A bronze object over 64 KiB fails the run before it is read (real files are
+~0.3–0.4 KB). Every run leaves noncurrent versions behind (no lifecycle rule yet — follow-up).
