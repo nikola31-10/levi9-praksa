@@ -1,9 +1,9 @@
 # DP-7 todo (details in `tasks/plan.md`)
 
-- [ ] 1. `quality.py` — red → green (`DP-7: Add shared data quality checks`)
-- [ ] 2. Bad-row tests for pollution, weather and tourist — written first, shown red
-- [ ] 3. Pollution/weather checks in `to_silver` — green (`DP-7: Drop and count bad pollution and weather rows`)
-- [ ] 4. `tourist.py` — green (`DP-7: Add tourist silver transformation with quality checks`)
+- [x] 1. `quality.py` — red → green (`DP-7: Add shared data quality checks`)
+- [x] 2. Bad-row tests for pollution, weather and tourist — written first, shown red (committed with 3 and 4)
+- [x] 3. Pollution/weather checks in `to_silver` — green (`DP-7: Drop and count bad pollution and weather rows`)
+- [x] 4. `tourist.py` — green (`DP-7: Add tourist silver transformation with quality checks`)
 - [ ] Checkpoint A: suite green, sample reports shown to the user
 - [ ] 5. Handler: tourist reader, zero-rows guard, quality log line — red → green (`DP-7: Build silver tourist table and log quality counts`)
 - [ ] 6. CDK: tourist dataset + IAM — red → green (`DP-7: Grant silver Lambda the tourist paths`)
