@@ -9,8 +9,8 @@
 - [x] 6. CDK: tourist dataset + IAM — red → green (`DP-7: Grant silver Lambda the tourist paths`)
 - [x] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user (approved)
 - [x] 7. `cdk diff` → deploy → invoke → CloudWatch + Athena checks (with confirmation) — all as expected
-- [ ] 8. Docs in English (`DP-7: Update docs after silver tourist and quality checks`)
-- [ ] 9. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer
+- [x] 8. Docs in English (`DP-7: Update docs after silver tourist and quality checks`)
+- [x] 9. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer — review fixes committed, branch pushed; PR opened by the user
 
 ---
 

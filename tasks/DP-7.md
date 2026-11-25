@@ -120,3 +120,12 @@ Move the tourist data into silver and add data quality checks, so that bad data 
   test-first (deeply nested tourist JSON → `RecursionError`; integers outside int64 in tourist counts and in
   CSV int columns → `OverflowError`). Follow-ups: L4 from DP-6 (`s3:List*` on the bucket) and an optional
   "too many rows dropped" threshold (today only the `WARNING` log line).
+- Code review + security audit (independent agents): fixed test-first — a lone UTF-16 surrogate in a
+  tourist string crashed the run (now `invalid_type`; city names must be printable text ≤ 100 characters);
+  `time_nano` had no range (`0` → a 1970 partition, year 2262 → overflow; now 2015–2100); tourist files in a
+  sub-folder of `bronze/tourist/` and S3 read errors are now rejected files; Python's own JSON error text no
+  longer reaches the log. Documented: a bad latest weather delivery falls back to the earlier valid one; a
+  blank `pm1_0` is `non_numeric`. Not fixed (unchanged design, needs bronze write access): a planted CSV with
+  a later file-name timestamp wins dedup; no cap on the number of tourist files.
+- The review fixes are not deployed yet (the deployed Lambda is the Task 7 version); redeploy only with
+  confirmation, after `cdk diff` (expected: Lambda code only).

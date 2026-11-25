@@ -298,7 +298,7 @@ guessing**; contract problems still stop the run. Pure, unit-tested code: `src/s
 |---|---|
 | The correct value is known without guessing: `"None"` in `pm1_0`, units (m/s → km/h), whitespace around a city name, identical duplicates, weather duplicates (agreed rule: latest delivery) | **fix** (keep the row) |
 | The true value is unknown: empty, unparseable, physically impossible value, conflicting tourist duplicates | **drop** the row and count it |
-| A tourist file that is not a tourist response (not UTF-8 JSON, no `info` list of objects, over 64 KiB, no `YYYY-MM-DD` in the key) | **skip** the file, count it in `files_rejected`, log its key |
+| A tourist file that is not a tourist response (not UTF-8 JSON, no `info` list of objects, over 64 KiB, no `YYYY-MM-DD` in the key), lies in a sub-folder of `bronze/tourist/`, or cannot be fetched (S3 error) | **skip** the file, count it in `files_rejected`, log its key |
 | The source changed: empty bronze prefix, unknown or fully missing CSV column, unreadable/oversized CSV file, **no valid row left** | **fail** the run before writing (the previous silver table stays) |
 
 ### Rules (drop reasons)
@@ -307,13 +307,13 @@ Checks run in this order and each dropped row is counted once, under its first f
 
 | Reason | pollution | weather | tourist |
 |---|---|---|---|
-| `empty` | any column except `pm1_0` missing, blank or `"None"` | any column missing, blank or `"None"` | `name`, count or `for_date` missing/blank |
+| `empty` | any column except `pm1_0` missing, blank or `"None"` (`pm1_0` may only be `"None"`; blank there is `non_numeric`) | any column missing, blank or `"None"` | `name`, count or `for_date` missing/blank |
 | `non_numeric` | not a finite number (`"abc"`, `"nan"`, `"inf"`) | same; int columns (`pressure`, `humidity`, `clouds`, `wind_deg`, `time_nano`) must be whole and fit int64 | — |
-| `invalid_type` | — | — | `name` not text; count not a JSON integer (bool, float, text) or outside int64 |
+| `invalid_type` | — | — | `name` not valid printable text of ≤ 100 characters (lone surrogates, control and bidi characters); count not a JSON integer (bool, float, text) or outside int64 |
 | `date_mismatch` | — | — | `for_date` ≠ date in the file name |
-| `out_of_range` | `pm*` ∉ [0, 1000]; latitude ∉ [-90, 90], longitude ∉ [-180, 180] | temperature, feels-like, dew point ∉ [-90, 60] °C; pressure ∉ [870, 1085] hPa; humidity, clouds ∉ [0, 100] %; wind direction ∉ [0, 360]; wind speed/gust < 0; lat/lon as pollution | count < 0 (0 is valid) |
+| `out_of_range` | `pm*` ∉ [0, 1000]; latitude ∉ [-90, 90], longitude ∉ [-180, 180]; `time_nano` outside 2015-01-01 – 2100-01-01 (it sets the partition) | temperature, feels-like, dew point ∉ [-90, 60] °C; pressure ∉ [870, 1085] hPa; humidity, clouds ∉ [0, 100] %; wind direction ∉ [0, 360]; wind speed/gust < 0; lat/lon as pollution | count < 0 (0 is valid) |
 | `conflicting_duplicate` | — | — | one city with different counts on one day: **all** its rows |
-| `duplicate` | same `(location, time_nano)`: latest delivery kept | same | identical `(city, date, count)`: one kept |
+| `duplicate` | same `(location, time_nano)`: latest **valid** delivery kept (a bad latest delivery is dropped first, so the earlier one is used) | same | identical `(city, date, count)`: one kept |
 
 The ranges are physical limits (world records), not "typical for Lviv": a value outside them is an error in
 the source, not unusual weather. Duplicates are expected (every hour arrives in two files).
