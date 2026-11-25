@@ -210,11 +210,21 @@ class DataLakeStack(Stack):
         )
 
         # Least privilege: read only the bronze input, write/delete only the silver tables
-        # (mode="overwrite" deletes the previous files before writing).
+        # (mode="overwrite" deletes the previous files before writing). Plain actions instead of
+        # grant_put/grant_delete: in this versioned bucket DeleteObject* would include
+        # DeleteObjectVersion (permanent erase), and the Put* legal hold/retention/tagging
+        # actions are not needed.
         for dataset in SILVER_DATASETS:
             bucket.grant_read(transform, f"{BRONZE_PREFIX}/{dataset}/*")
-            bucket.grant_put(transform, f"{SILVER_PREFIX}/{dataset}/*")
-            bucket.grant_delete(transform, f"{SILVER_PREFIX}/{dataset}/*")
+        transform.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["s3:PutObject", "s3:DeleteObject"],
+                resources=[
+                    bucket.arn_for_objects(f"{SILVER_PREFIX}/{dataset}/*")
+                    for dataset in SILVER_DATASETS
+                ],
+            )
+        )
 
         # Exactly the Glue calls awswrangler makes for to_parquet(mode="overwrite"), only on our
         # database. ${AWS::AccountId} keeps the account out of the policy ARNs.

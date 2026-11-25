@@ -586,3 +586,16 @@ def test_silver_glue_arns_do_not_embed_the_account_id():
 
 def test_silver_function_name_is_exported(template):
     assert len(template.find_outputs("SilverTransformFunctionName")) == 1
+
+
+def test_silver_write_and_delete_are_plain_object_actions(template):
+    # The bucket is versioned: DeleteObjectVersion would allow permanently erasing old versions,
+    # and Put*LegalHold/Retention/Tagging are not needed. awswrangler only puts and deletes.
+    silver_objects = tuple(f'/{SILVER_PREFIX}/{d}/*"]]}}' for d in SILVER_DATASETS)
+    silver_statements = [
+        s
+        for s in _silver_statements(template)
+        if any(r.endswith(silver_objects) for r in _resources(s))
+    ]
+    actions = {a for s in silver_statements for a in _as_list(s["Action"])}
+    assert actions == {"s3:PutObject", "s3:DeleteObject"}
