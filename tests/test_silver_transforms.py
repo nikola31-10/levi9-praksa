@@ -255,3 +255,84 @@ def test_add_time_columns_does_not_change_input():
     transforms.add_time_columns(times)
 
     assert list(times.columns) == ["time_nano"]
+
+
+# --- keep_latest_delivery ----------------------------------------------------------------------
+
+LVIV = "1979 - Zelena 27, Lviv, Ukraine"
+HOUR_1 = 1648771620000000000  # 2022-04-01 00:07 UTC
+HOUR_2 = 1648775220000000000  # 2022-04-01 01:07 UTC
+
+
+def _delivery(location: str, time_nano: int, delivered: str, temperature: float) -> dict:
+    return {
+        "location": location,
+        "time_nano": time_nano,
+        "temperature": temperature,
+        "delivered_at": pd.Timestamp(delivered, tz="UTC"),
+    }
+
+
+def test_keep_latest_delivery_keeps_later_of_differing_pair():
+    # The later delivery is listed first: the result must not depend on input order.
+    rows = pd.DataFrame(
+        [
+            _delivery(LVIV, HOUR_1, "2022-04-01 00:50:43", 6.02),
+            _delivery(LVIV, HOUR_1, "2022-04-01 00:20:43", 5.68),
+        ]
+    )
+
+    result = transforms.keep_latest_delivery(rows)
+
+    assert result["temperature"].tolist() == [6.02]
+
+
+def test_keep_latest_delivery_collapses_identical_pair():
+    rows = pd.DataFrame(
+        [
+            _delivery(LVIV, HOUR_1, "2022-04-01 00:20:43", 28.43),
+            _delivery(LVIV, HOUR_1, "2022-04-01 00:50:43", 28.43),
+        ]
+    )
+
+    result = transforms.keep_latest_delivery(rows)
+
+    assert len(result) == 1
+
+
+def test_keep_latest_delivery_keeps_distinct_hours_and_locations_sorted():
+    rows = pd.DataFrame(
+        [
+            _delivery(LVIV, HOUR_2, "2022-04-01 01:20:43", 2.0),
+            _delivery("other location", HOUR_1, "2022-04-01 00:20:43", 3.0),
+            _delivery(LVIV, HOUR_1, "2022-04-01 00:20:43", 1.0),
+        ]
+    )
+
+    result = transforms.keep_latest_delivery(rows)
+
+    assert result["time_nano"].tolist() == [HOUR_1, HOUR_1, HOUR_2]
+    assert sorted(result["temperature"].tolist()) == [1.0, 2.0, 3.0]
+    assert result.index.tolist() == [0, 1, 2]
+
+
+def test_keep_latest_delivery_drops_technical_delivery_column():
+    rows = pd.DataFrame([_delivery(LVIV, HOUR_1, "2022-04-01 00:20:43", 1.0)])
+
+    result = transforms.keep_latest_delivery(rows)
+
+    assert "delivered_at" not in result.columns
+
+
+def test_keep_latest_delivery_does_not_change_input():
+    rows = pd.DataFrame(
+        [
+            _delivery(LVIV, HOUR_1, "2022-04-01 00:50:43", 6.02),
+            _delivery(LVIV, HOUR_1, "2022-04-01 00:20:43", 5.68),
+        ]
+    )
+    before = rows.copy()
+
+    transforms.keep_latest_delivery(rows)
+
+    pd.testing.assert_frame_equal(rows, before)

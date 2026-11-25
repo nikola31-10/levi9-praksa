@@ -120,3 +120,25 @@ def add_time_columns(df: pd.DataFrame) -> pd.DataFrame:
         measured_at_iso=measured_at.dt.strftime(ISO_8601_UTC),
         date=measured_at.dt.tz_convert(LVIV_TIMEZONE).dt.strftime("%Y-%m-%d"),
     )
+
+
+# A measurement is identified by the sensor location and its time.
+MEASUREMENT_KEY = ["location", "time_nano"]
+
+
+def keep_latest_delivery(df: pd.DataFrame) -> pd.DataFrame:
+    """Keep one row per measurement: the one from the latest Firehose delivery.
+
+    Every hour arrives in two files. Pollution pairs are identical; weather pairs differ, and the
+    later delivery is kept (agreed rule, docs/data-profile.md). Rows come back sorted by time,
+    then location, with a fresh index; the technical delivered_at column is dropped.
+    """
+    # Stable sort, so equal delivery times keep their input order and the result is deterministic.
+    latest = df.sort_values(DELIVERED_AT, kind="stable").drop_duplicates(
+        MEASUREMENT_KEY, keep="last"
+    )
+    return (
+        latest.drop(columns=[DELIVERED_AT])
+        .sort_values(["time_nano", "location"], kind="stable")
+        .reset_index(drop=True)
+    )
