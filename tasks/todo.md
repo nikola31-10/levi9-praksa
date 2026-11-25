@@ -9,4 +9,4 @@
 - [x] 5. `cdk diff` → deploy → invoke za 2022-04-01 (uz potvrdu)
 - [x] 6. Backfill 48 datuma (uz potvrdu)
 - [x] 7. Dokumentacija (`DP-5: Update docs after bronze tourist ingest`)
-- [ ] 8. `/agent-skills:review`, push, PR ka `develop` (uz potvrdu) — review ✅, redeploy ✅, PR u toku
+- [x] 8. `/agent-skills:review`, push, PR ka `develop` (uz potvrdu) — review ✅, redeploy ✅, PR #4 spojen
