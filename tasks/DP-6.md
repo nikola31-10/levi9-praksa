@@ -126,3 +126,8 @@ layer, with correct types and units.
 - The run logged "Connection pool is full" (16 reader threads, pool of 10); fixed with a regression test
   in `DP-6: Size the S3 connection pool to the reader threads`.
 - Silver schema and decisions: `docs/data-profile.md` §6.
+- Code review + security audit: the per-file schema drift bug was fixed, and so were L1 (reserved
+  concurrency 1) and L3 (64 KiB bronze object cap). L2 (lifecycle rule for noncurrent silver
+  versions) and L4 (`s3:ListBucket` with a prefix condition for all Lambdas) are left for a follow-up ticket.
+- Redeploy + rerun: same counts (1031/1031, 48 partitions per table in Athena), 0 "Connection pool is
+  full" warnings, 67 s, 359 MB.
