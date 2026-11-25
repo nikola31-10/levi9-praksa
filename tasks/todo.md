@@ -1,13 +1,13 @@
 # DP-6 todo (details in `tasks/plan.md`)
 
-- [ ] 1. Dev dependencies pinned to the pandas layer `:32` (`DP-6: Add pandas dev dependencies matching the Lambda layer`)
-- [ ] 2. `ms_to_kmh` — red → green (`DP-6: Add wind speed conversion to km/h`)
-- [ ] 3. `parse_delivery_time` — red → green (`DP-6: Parse Firehose delivery time from file names`)
-- [ ] 4. `cast_pollution` / `cast_weather` — red → green (`DP-6: Cast bronze columns to typed silver schema`)
-- [ ] 5. `add_time_columns` — red → green (`DP-6: Add ISO 8601 time and Lviv local date columns`)
-- [ ] 6. `keep_latest_delivery` — red → green (`DP-6: Remove duplicate measurements keeping the latest delivery`)
-- [ ] 7. `to_silver` — red → green (`DP-6: Compose silver transformation`)
-- [ ] Checkpoint A: suite green, sample output shown to the user
+- [x] 1. Dev dependencies pinned to the pandas layer `:32` (`DP-6: Add pandas dev dependencies matching the Lambda layer`)
+- [x] 2. `ms_to_kmh` — red → green (`DP-6: Add wind speed conversion to km/h`)
+- [x] 3. `parse_delivery_time` — red → green (`DP-6: Parse Firehose delivery time from file names`)
+- [x] 4. `cast_pollution` / `cast_weather` — red → green (`DP-6: Cast bronze columns to typed silver schema`)
+- [x] 5. `add_time_columns` — red → green (`DP-6: Add ISO 8601 time and Lviv local date columns`)
+- [x] 6. `keep_latest_delivery` — red → green (`DP-6: Remove duplicate measurements keeping the latest delivery`)
+- [x] 7. `to_silver` — red → green (`DP-6: Compose silver transformation`)
+- [x] Checkpoint A: suite green, sample output shown to the user
 - [ ] 8. Handler I/O with moto S3 + Glue — red → green (`DP-6: Add silver transform Lambda handler`)
 - [ ] 9. CDK: Glue DB, layer, Lambda, IAM — red → green (`DP-6: Add silver transform Lambda to data lake stack`)
 - [ ] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user
