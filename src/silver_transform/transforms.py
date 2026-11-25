@@ -84,17 +84,26 @@ def _cast(raw: pd.DataFrame, schema: tuple[tuple[str, str, str], ...]) -> pd.Dat
         # Schema drift must stop the run instead of writing a half-empty silver table.
         raise ValueError(f"Unexpected bronze schema: missing={missing}, unexpected={unexpected}")
 
-    typed = {target: _convert(raw[source], kind) for source, target, kind in schema}
+    typed = {target: _convert(raw[source], source, kind) for source, target, kind in schema}
     if DELIVERED_AT in raw.columns:
         typed[DELIVERED_AT] = raw[DELIVERED_AT]
     return pd.DataFrame(typed, index=raw.index)
 
 
-def _convert(values: pd.Series, kind: str) -> pd.Series:
+def _convert(values: pd.Series, column: str, kind: str) -> pd.Series:
+    # A value missing after pd.concat means the column was absent from some file (per-file schema
+    # drift); blank text is no measurement either. Neither may silently become null in silver.
+    if (values.isna() | (values.astype("str").str.strip() == "")).any():
+        raise ValueError(f"Missing or empty values in bronze column {column!r}")
     if kind == "str":
         return values.astype("str")
-    # errors="raise": any text other than a number or the null marker is a data error.
-    numbers = pd.to_numeric(values.mask(values == _NULL_TEXT), errors="raise")
+    try:
+        numbers = pd.to_numeric(values.mask(values == _NULL_TEXT), errors="raise")
+    except (ValueError, TypeError) as error:
+        raise ValueError(f"Non-numeric value in bronze column {column!r}: {error}") from error
+    # Only the "None" marker may become null; text such as "nan" parses to NaN and is rejected.
+    if (numbers.isna() & (values != _NULL_TEXT)).any():
+        raise ValueError(f"Non-numeric value in bronze column {column!r}")
     if kind == "int":
         return numbers.astype("int64")
     numbers = numbers.astype("float64")

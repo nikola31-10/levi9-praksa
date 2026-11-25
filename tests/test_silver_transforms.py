@@ -399,3 +399,33 @@ def test_to_silver_pollution_keeps_one_row_per_hour():
 def test_to_silver_rejects_unknown_dataset():
     with pytest.raises(ValueError, match="sensor"):
         transforms.to_silver(_raw_files((POLLUTION_RAW, "2022-04-01 00:20:43")), "sensor")
+
+
+# --- regressions from the code review ----------------------------------------------------------
+
+
+def test_cast_rejects_column_missing_in_only_some_files():
+    # pd.concat takes the union of headers, so a column missing from one file used to become a
+    # silent null in silver instead of a schema error.
+    complete = _raw(POLLUTION_RAW)
+    without_location_name = _raw(POLLUTION_RAW).drop(columns=["location_name"])
+    raw = pd.concat([complete, without_location_name], ignore_index=True)
+
+    with pytest.raises(ValueError, match="location_name"):
+        transforms.cast_pollution(raw)
+
+
+@pytest.mark.parametrize("bad", ["", " ", "nan", "NaN"])
+def test_cast_rejects_empty_or_nan_text_in_numeric_column(bad):
+    # Only the literal "None" marker may become null; anything else that parses to NaN is an error.
+    raw = _raw({**POLLUTION_RAW, "measurement_pm25Atmo": bad})
+
+    with pytest.raises(ValueError, match="measurement_pm25Atmo"):
+        transforms.cast_pollution(raw)
+
+
+def test_cast_rejects_empty_text_column():
+    raw = _raw({**POLLUTION_RAW, "location_name": ""})
+
+    with pytest.raises(ValueError, match="location_name"):
+        transforms.cast_pollution(raw)
