@@ -7,8 +7,17 @@ extend-exclude = ["cdk.out"]
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["infra", "bronze_ingest", "bronze_tourist", "backfill_tourist"]
+known-first-party = [
+    "infra",
+    "bronze_ingest",
+    "bronze_tourist",
+    "backfill_tourist",
+    "silver_transform",
+    "transforms",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["infra/tests", "tests"]
-pythonpath = ["infra", "src"]
+# src/silver_transform is on the path because, inside Lambda, the handler imports its sibling
+# module as `transforms` (the asset root is that folder).
+pythonpath = ["infra", "src", "src/silver_transform"]
