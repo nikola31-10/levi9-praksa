@@ -500,7 +500,7 @@ def test_silver_asset_contains_only_our_code():
         for p in SILVER_TRANSFORM_CODE.rglob("*")
         if p.is_file() and "__pycache__" not in p.parts
     )
-    assert files == ["__init__.py", "handler.py", "transforms.py"]
+    assert files == ["__init__.py", "handler.py", "quality.py", "transforms.py"]
 
 
 def test_silver_function_gets_config_from_environment(template):
