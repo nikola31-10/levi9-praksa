@@ -336,3 +336,66 @@ def test_keep_latest_delivery_does_not_change_input():
     transforms.keep_latest_delivery(rows)
 
     pd.testing.assert_frame_equal(rows, before)
+
+
+# --- to_silver ---------------------------------------------------------------------------------
+
+
+def _raw_files(*rows: tuple[dict, str]) -> pd.DataFrame:
+    """Raw rows (all text) with the delivery time the handler takes from each file name."""
+    raw = pd.DataFrame([row for row, _ in rows], dtype=str)
+    raw["delivered_at"] = [pd.Timestamp(delivered, tz="UTC") for _, delivered in rows]
+    return raw
+
+
+def test_to_silver_weather_dedups_types_and_orders_columns():
+    hour_2 = {**WEATHER_RAW, "time_nano": "1648775220000000000", "time_date": "2022-04-01 03:07:00"}
+    raw = _raw_files(
+        ({**WEATHER_RAW, "weather_temperature": "6.02"}, "2022-04-01 00:50:43"),
+        (WEATHER_RAW, "2022-04-01 00:20:43"),
+        (hour_2, "2022-04-01 01:20:43"),
+    )
+
+    result = transforms.to_silver(raw, "weather")
+
+    assert list(result.columns) == [
+        "location",
+        "location_name",
+        "latitude",
+        "longitude",
+        "time_nano",
+        "measured_at",
+        "measured_at_iso",
+        "temperature",
+        "feels_like",
+        "pressure",
+        "humidity",
+        "dew_point",
+        "clouds",
+        "wind_speed_kmh",
+        "wind_deg",
+        "wind_gust_kmh",
+        "date",
+    ]
+    assert result["measured_at_iso"].tolist() == ["2022-04-01T00:07:00Z", "2022-04-01T01:07:00Z"]
+    assert result["temperature"].tolist() == [6.02, 5.68]
+    assert result["wind_speed_kmh"].iloc[0] == pytest.approx(18.504)
+    assert result["date"].tolist() == ["2022-04-01", "2022-04-01"]
+
+
+def test_to_silver_pollution_keeps_one_row_per_hour():
+    raw = _raw_files(
+        (POLLUTION_RAW, "2022-04-01 00:20:43"),
+        (POLLUTION_RAW, "2022-04-01 00:50:43"),
+    )
+
+    result = transforms.to_silver(raw, "pollution")
+
+    assert len(result) == 1
+    assert list(result.columns)[-1] == "date"
+    assert {"pm1_0", "pm2_5", "pm10", "measured_at"} <= set(result.columns)
+
+
+def test_to_silver_rejects_unknown_dataset():
+    with pytest.raises(ValueError, match="sensor"):
+        transforms.to_silver(_raw_files((POLLUTION_RAW, "2022-04-01 00:20:43")), "sensor")

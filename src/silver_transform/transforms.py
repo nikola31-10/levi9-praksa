@@ -142,3 +142,25 @@ def keep_latest_delivery(df: pd.DataFrame) -> pd.DataFrame:
         .sort_values(["time_nano", "location"], kind="stable")
         .reset_index(drop=True)
     )
+
+
+_SCHEMAS = {"pollution": POLLUTION_SCHEMA, "weather": WEATHER_SCHEMA}
+_TIME_COLUMNS = ["measured_at", "measured_at_iso"]
+PARTITION_COLUMN = "date"
+
+
+def to_silver(raw: pd.DataFrame, dataset: str) -> pd.DataFrame:
+    """Turn raw bronze rows of one dataset into the silver table.
+
+    Order: cast types, keep the latest delivery per measurement, then derive the time columns.
+    Columns: identity and time_nano, the time columns, the measurements, and the partition last.
+    """
+    if dataset not in _SCHEMAS:
+        raise ValueError(f"Unknown dataset {dataset!r}; expected one of {sorted(_SCHEMAS)}")
+    schema = _SCHEMAS[dataset]
+
+    silver = add_time_columns(keep_latest_delivery(_cast(raw, schema)))
+
+    identity = [target for _, target, _ in _COMMON_SCHEMA]
+    measurements = [target for _, target, _ in schema[len(_COMMON_SCHEMA) :]]
+    return silver[identity + _TIME_COLUMNS + measurements + [PARTITION_COLUMN]]
