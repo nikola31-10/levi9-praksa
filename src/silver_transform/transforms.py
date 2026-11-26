@@ -2,11 +2,17 @@
 
 Nothing here touches AWS: every function takes and returns plain values or DataFrames, never
 mutates its input, and always returns the same output for the same input.
+
+Data quality (DP-7): `to_silver` drops rows with empty, non-numeric or out-of-range values and
+removes duplicate deliveries, and reports every dropped row by reason. Contract problems (an
+unknown or completely missing column) still raise: they mean the source changed, not one bad row.
 """
 
 import re
 
 import pandas as pd
+
+from quality import QualityReport, drop_invalid, empty_values, non_numeric, out_of_range
 
 MS_TO_KMH = 3.6  # 1 m/s = 3600 m / 1000 m per hour
 
@@ -60,6 +66,45 @@ WEATHER_SCHEMA = _COMMON_SCHEMA + (
 )
 # time_date is a fixed UTC+2 wall clock, not Lviv time; silver derives time from time_nano only.
 _DROPPED_COLUMNS = {"time_date"}
+# The only silver column that may be null: the sensor never reports PM1.0 ("None" in every row).
+NULLABLE_COLUMNS = frozenset({"pm1_0"})
+
+# Inclusive (low, high) limits of values that can physically exist; None = no limit. They are
+# deliberately wide (world records, not Lviv-typical values): a row outside them is an error in
+# the source, not unusual weather.
+_TEMPERATURE_C = (-90.0, 60.0)
+# time_nano decides the partition date: a value outside these years would create a partition no
+# other source joins (0 -> 1970-01-01), or overflow when converted to Lviv time (year 2262+).
+# Fixed bounds keep the function pure; the real data is from 2022.
+TIME_NANO_RANGE = (
+    pd.Timestamp("2015-01-01", tz="UTC").value,
+    pd.Timestamp("2100-01-01", tz="UTC").value,
+)
+_COMMON_RANGES = {
+    "latitude": (-90.0, 90.0),
+    "longitude": (-180.0, 180.0),
+    "time_nano": TIME_NANO_RANGE,
+}
+POLLUTION_RANGES = {
+    **_COMMON_RANGES,
+    # ug/m3; concentrations cannot be negative, and 1000 is far above any reading in the data.
+    "pm1_0": (0.0, 1000.0),
+    "pm2_5": (0.0, 1000.0),
+    "pm10": (0.0, 1000.0),
+}
+WEATHER_RANGES = {
+    **_COMMON_RANGES,
+    "temperature": _TEMPERATURE_C,
+    "feels_like": _TEMPERATURE_C,
+    "dew_point": _TEMPERATURE_C,
+    "pressure": (870.0, 1085.0),  # hPa, sea-level pressure records
+    "humidity": (0.0, 100.0),  # %
+    "clouds": (0.0, 100.0),  # %
+    "wind_deg": (0.0, 360.0),
+    "wind_speed_kmh": (0.0, None),
+    "wind_gust_kmh": (0.0, None),
+}
+
 # Added by the handler from the file name; carried through for deduplication.
 DELIVERED_AT = "delivered_at"
 # The only null marker in bronze (a Python repr written by the source).
@@ -76,7 +121,10 @@ def cast_weather(raw: pd.DataFrame) -> pd.DataFrame:
     return _cast(raw, WEATHER_SCHEMA)
 
 
-def _cast(raw: pd.DataFrame, schema: tuple[tuple[str, str, str], ...]) -> pd.DataFrame:
+Schema = tuple[tuple[str, str, str], ...]
+
+
+def _check_columns(raw: pd.DataFrame, schema: Schema) -> None:
     expected = {source for source, _, _ in schema}
     missing = sorted(expected - set(raw.columns))
     unexpected = sorted(set(raw.columns) - expected - _DROPPED_COLUMNS - {DELIVERED_AT})
@@ -84,25 +132,35 @@ def _cast(raw: pd.DataFrame, schema: tuple[tuple[str, str, str], ...]) -> pd.Dat
         # Schema drift must stop the run instead of writing a half-empty silver table.
         raise ValueError(f"Unexpected bronze schema: missing={missing}, unexpected={unexpected}")
 
-    typed = {target: _convert(raw[source], source, kind) for source, target, kind in schema}
+
+def _cast(raw: pd.DataFrame, schema: Schema) -> pd.DataFrame:
+    _check_columns(raw, schema)
+    typed = {
+        target: _convert(raw[source], source, kind, nullable=target in NULLABLE_COLUMNS)
+        for source, target, kind in schema
+    }
     if DELIVERED_AT in raw.columns:
         typed[DELIVERED_AT] = raw[DELIVERED_AT]
     return pd.DataFrame(typed, index=raw.index)
 
 
-def _convert(values: pd.Series, column: str, kind: str) -> pd.Series:
+def _convert(values: pd.Series, column: str, kind: str, *, nullable: bool) -> pd.Series:
+    # to_silver drops bad rows before casting, so anything raised here is a bug or a direct call
+    # with bad data: it must fail loudly, never become a silent null in silver.
     # A value missing after pd.concat means the column was absent from some file (per-file schema
-    # drift); blank text is no measurement either. Neither may silently become null in silver.
+    # drift); blank text is no measurement either.
     if (values.isna() | (values.astype("str").str.strip() == "")).any():
         raise ValueError(f"Missing or empty values in bronze column {column!r}")
     if kind == "str":
         return values.astype("str")
+    null_marker = (values == _NULL_TEXT) if nullable else pd.Series(False, index=values.index)
     try:
-        numbers = pd.to_numeric(values.mask(values == _NULL_TEXT), errors="raise")
+        numbers = pd.to_numeric(values.mask(null_marker), errors="raise")
     except (ValueError, TypeError) as error:
         raise ValueError(f"Non-numeric value in bronze column {column!r}: {error}") from error
-    # Only the "None" marker may become null; text such as "nan" parses to NaN and is rejected.
-    if (numbers.isna() & (values != _NULL_TEXT)).any():
+    # Only the "None" marker of a nullable column may become null; text such as "nan" parses to
+    # NaN and is rejected.
+    if (numbers.isna() & ~null_marker).any():
         raise ValueError(f"Non-numeric value in bronze column {column!r}")
     if kind == "int":
         return numbers.astype("int64")
@@ -154,22 +212,61 @@ def keep_latest_delivery(df: pd.DataFrame) -> pd.DataFrame:
 
 
 _SCHEMAS = {"pollution": POLLUTION_SCHEMA, "weather": WEATHER_SCHEMA}
+_RANGES = {"pollution": POLLUTION_RANGES, "weather": WEATHER_RANGES}
 _TIME_COLUMNS = ["measured_at", "measured_at_iso"]
 PARTITION_COLUMN = "date"
 
 
-def to_silver(raw: pd.DataFrame, dataset: str) -> pd.DataFrame:
-    """Turn raw bronze rows of one dataset into the silver table.
+def _non_numeric_rows(raw: pd.DataFrame, schema: Schema) -> pd.Series:
+    """Rows with a numeric column that does not parse (or is not whole for an int column).
 
-    Order: cast types, keep the latest delivery per measurement, then derive the time columns.
+    The "None" marker of a nullable column is a missing value, not a bad number.
+    """
+    bad = pd.Series(False, index=raw.index)
+    for source, target, kind in schema:
+        if kind == "str":
+            continue
+        values = raw[[source]]
+        if target in NULLABLE_COLUMNS:
+            values = values[raw[source] != _NULL_TEXT]
+        column_bad = non_numeric(values, [source], integer=kind == "int")
+        bad |= column_bad.reindex(raw.index, fill_value=False)
+    return bad
+
+
+def to_silver(raw: pd.DataFrame, dataset: str) -> tuple[pd.DataFrame, QualityReport]:
+    """Turn raw bronze rows of one dataset into the silver table and its quality report.
+
+    Order: check the columns (raise on schema drift), drop rows with empty or non-numeric values,
+    cast types, drop out-of-range rows, keep the latest delivery per measurement (the others are
+    counted as duplicates), then derive the time columns. Each dropped row is counted once.
     Columns: identity and time_nano, the time columns, the measurements, and the partition last.
+    The table may be empty if every row was bad; the caller decides what to do with that.
     """
     if dataset not in _SCHEMAS:
         raise ValueError(f"Unknown dataset {dataset!r}; expected one of {sorted(_SCHEMAS)}")
     schema = _SCHEMAS[dataset]
+    _check_columns(raw, schema)
 
-    silver = add_time_columns(keep_latest_delivery(_cast(raw, schema)))
+    required = [source for source, target, _ in schema if target not in NULLABLE_COLUMNS]
+    valid_text, dropped = drop_invalid(
+        raw,
+        [
+            ("empty", lambda df: empty_values(df, required, null_text=_NULL_TEXT)),
+            ("non_numeric", lambda df: _non_numeric_rows(df, schema)),
+        ],
+    )
+    in_range, dropped_range = drop_invalid(
+        _cast(valid_text, schema),
+        [("out_of_range", lambda df: out_of_range(df, _RANGES[dataset]))],
+    )
+    unique = keep_latest_delivery(in_range)
+    dropped = {**dropped, **dropped_range}
+    if len(unique) < len(in_range):
+        dropped["duplicate"] = len(in_range) - len(unique)
 
+    silver = add_time_columns(unique)
     identity = [target for _, target, _ in _COMMON_SCHEMA]
     measurements = [target for _, target, _ in schema[len(_COMMON_SCHEMA) :]]
-    return silver[identity + _TIME_COLUMNS + measurements + [PARTITION_COLUMN]]
+    table = silver[identity + _TIME_COLUMNS + measurements + [PARTITION_COLUMN]]
+    return table, QualityReport(rows_in=len(raw), rows_out=len(table), dropped=dropped)

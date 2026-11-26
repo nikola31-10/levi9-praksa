@@ -14,6 +14,8 @@ known-first-party = [
     "backfill_tourist",
     "silver_transform",
     "transforms",
+    "quality",
+    "tourist",
 ]
 
 [tool.pytest.ini_options]

@@ -56,6 +56,7 @@ plus a few edge cases.
 - **In the data lake (DP-5):** the raw response (all 5 cities, bytes unchanged) for each of the 48 days
   is in `bronze/tourist/YYYY-MM-DD.json` (Lambda `BronzeTouristFunction`, backfill
   `src/backfill_tourist.py`). Lviv in bronze: 18 412 – 43 348, mean 27 109 (same as above).
+  **In silver (DP-7):** one row per city and day in `nikola_lviv.tourist` (§6, quality checks §7).
 
 ---
 
@@ -228,23 +229,27 @@ weather   (hour) ──┘                                                     �
 
 ---
 
-## 6. Silver layer (DP-6)
+## 6. Silver layer (DP-6, DP-7)
 
-Built by the Lambda `SilverTransformFunction` (`src/silver_transform/`) from all bronze files of the city;
-every run rebuilds both tables (`mode="overwrite"`, idempotent). Written with `wr.s3.to_parquet` as
+Built by the Lambda `SilverTransformFunction` (`src/silver_transform/`) from all bronze files;
+every run rebuilds all three tables (`mode="overwrite"`, idempotent). Written with `wr.s3.to_parquet` as
 Parquet partitioned by `date`, and registered in the Glue database **`nikola_lviv`** in the same call,
-so the tables are queryable in Athena right away.
+so the tables are queryable in Athena right away. Every table passes the data quality checks of §7 first.
 
 | Table | Path | Rows | Partitions |
 |---|---|---|---|
 | `nikola_lviv.pollution` | `silver/pollution/date=YYYY-MM-DD/*.parquet` | 1031 (from 2059 files) | 48 (`2022-03-30` – `2022-05-16`) |
 | `nikola_lviv.weather` | `silver/weather/date=YYYY-MM-DD/*.parquet` | 1031 (from 2060 files) | 48 |
+| `nikola_lviv.tourist` | `silver/tourist/date=YYYY-MM-DD/*.parquet` | 240 (from 48 files: 5 cities × 48 days) | 48 |
 
 Verified in Athena after the first run: `count(*) = count(DISTINCT time_nano) = 1031` in both tables,
 48 distinct `date` values, `pm1_0` null in all 1031 rows, and a weather row compared by hand with bronze
 (2022-05-08 00:07 UTC, later delivery: 0.56 m/s → 2.016 km/h, gust 0.8 m/s → 2.88 km/h).
+After DP-7: `tourist` has 240 rows, 48 dates, 5 cities and `count(DISTINCT city, date) = 240`; Lviv
+18 412 – 43 348 (mean 27 109, 43 348 on 2022-04-24), the same as the API profile; all 48 Lviv dates of
+`weather` find their tourist row (`t.date = w.date AND t.city = 'Lviv'`).
 
-### Schema
+### Schema — pollution and weather
 
 | Column | Glue/Athena type | From bronze | Note |
 |---|---|---|---|
@@ -260,12 +265,79 @@ Verified in Athena after the first run: `count(*) = count(DISTINCT time_nano) = 
 | `wind_speed_kmh`, `wind_gust_kmh` | double | `weather_windSpeed`, `windGust` | weather only; m/s × 3.6 |
 | `date` | date (partition) | `time_nano` | **Lviv local date** (`Europe/Kyiv`); matches tourist `for_date` |
 
-`time_date` (fixed UTC+2) is dropped. Any change in the bronze schema (a column missing or unexpected in
-any file, an empty or non-numeric value other than `"None"`) or an empty bronze prefix makes the run fail
-before anything is written.
+`time_date` (fixed UTC+2) is dropped.
+
+### Schema — tourist (DP-7)
+
+| Column | Glue/Athena type | From bronze | Note |
+|---|---|---|---|
+| `city` | string | `info[].name` | all 5 cities (gold picks Lviv); whitespace trimmed; UTF-8 (`Iași`) |
+| `estimated_no_people` | bigint | `info[].estimated_no_people` | ≥ 0 |
+| `date` | date (partition) | file name `YYYY-MM-DD.json` (= `for_date`) | the day the estimate is for; joins `pollution`/`weather` `date` |
+
+One row = one city on one day.
 
 **Known limitations:** `mode="overwrite"` first deletes `silver/<dataset>/` and then writes, so a run that
 fails in between leaves the table empty or partial until the next run (silver is always rebuildable from
 bronze, and old versions remain in the versioned bucket). Runs never overlap (reserved concurrency 1; a
-second invoke is throttled). A bronze object over 64 KiB fails the run before it is read (real files are
-~0.3–0.4 KB). Every run leaves noncurrent versions behind (no lifecycle rule yet — follow-up).
+second invoke is throttled). A pollution/weather bronze object over 64 KiB fails the run before it is read
+(real files are ~0.3–0.4 KB); a tourist file over 64 KiB is skipped (§7). Every run leaves noncurrent
+versions behind (no lifecycle rule yet — follow-up).
+
+---
+
+## 7. Data quality (DP-7)
+
+Every silver table is checked before it is written. **Bad rows are dropped and counted, not fixed by
+guessing**; contract problems still stop the run. Pure, unit-tested code: `src/silver_transform/quality.py`
+(shared checks and `QualityReport`), `transforms.py` (pollution, weather), `tourist.py` (tourist).
+
+### Drop, fix or fail
+
+| Situation | Action |
+|---|---|
+| The correct value is known without guessing: `"None"` in `pm1_0`, units (m/s → km/h), whitespace around a city name, identical duplicates, weather duplicates (agreed rule: latest delivery) | **fix** (keep the row) |
+| The true value is unknown: empty, unparseable, physically impossible value, conflicting tourist duplicates | **drop** the row and count it |
+| A tourist file that is not a tourist response (not UTF-8 JSON, no `info` list of objects, over 64 KiB, no `YYYY-MM-DD` in the key), lies in a sub-folder of `bronze/tourist/`, or cannot be fetched (S3 error) | **skip** the file, count it in `files_rejected`, log its key |
+| The source changed: empty bronze prefix, unknown or fully missing CSV column, unreadable/oversized CSV file, **no valid row left** | **fail** the run before writing (the previous silver table stays) |
+
+### Rules (drop reasons)
+
+Checks run in this order and each dropped row is counted once, under its first failed reason.
+
+| Reason | pollution | weather | tourist |
+|---|---|---|---|
+| `empty` | any column except `pm1_0` missing, blank or `"None"` (`pm1_0` may only be `"None"`; blank there is `non_numeric`) | any column missing, blank or `"None"` | `name`, count or `for_date` missing/blank |
+| `non_numeric` | not a finite number (`"abc"`, `"nan"`, `"inf"`) | same; int columns (`pressure`, `humidity`, `clouds`, `wind_deg`, `time_nano`) must be whole and fit int64 | — |
+| `invalid_type` | — | — | `name` not valid printable text of ≤ 100 characters (lone surrogates, control and bidi characters); count not a JSON integer (bool, float, text) or outside int64 |
+| `date_mismatch` | — | — | `for_date` ≠ date in the file name |
+| `out_of_range` | `pm*` ∉ [0, 1000]; latitude ∉ [-90, 90], longitude ∉ [-180, 180]; `time_nano` outside 2015-01-01 – 2100-01-01 (it sets the partition) | temperature, feels-like, dew point ∉ [-90, 60] °C; pressure ∉ [870, 1085] hPa; humidity, clouds ∉ [0, 100] %; wind direction ∉ [0, 360]; wind speed/gust < 0; lat/lon as pollution | count < 0 (0 is valid) |
+| `conflicting_duplicate` | — | — | one city with different counts on one day: **all** its rows |
+| `duplicate` | same `(location, time_nano)`: latest **valid** delivery kept (a bad latest delivery is dropped first, so the earlier one is used) | same | identical `(city, date, count)`: one kept |
+
+The ranges are physical limits (world records), not "typical for Lviv": a value outside them is an error in
+the source, not unusual weather. Duplicates are expected (every hour arrives in two files).
+
+### Log line
+
+One JSON line per table in the Lambda's CloudWatch log group (`SilverTransformLogs`), searchable with
+Logs Insights (`filter event = "silver_quality"`). Counts and keys only, never row values. The level is
+`INFO` when only duplicates were dropped and `WARNING` for any other reason or a rejected file. The Lambda
+returns the same counts (plus `partitions`). Always `rows_in = rows_out + rows_dropped`.
+
+```json
+{"event": "silver_quality", "dataset": "weather", "files": 2060, "files_rejected": 0,
+ "rows_in": 2060, "rows_out": 1031, "rows_dropped": 1029, "dropped": {"duplicate": 1029}}
+```
+
+A skipped file adds `{"event": "silver_rejected_file", "key": "...", "reason": "..."}` (WARNING).
+
+### Results of the first DP-7 run (2026-11-25)
+
+| Table | files | rows_in | rows_out | dropped |
+|---|---|---|---|---|
+| pollution | 2059 | 2059 | 1031 | `duplicate: 1028` |
+| weather | 2060 | 2060 | 1031 | `duplicate: 1029` |
+| tourist | 48 (0 rejected) | 240 | 240 | — |
+
+No real row is bad today: only the expected duplicates are dropped. 81 s, 360 MB of 1024 MB.

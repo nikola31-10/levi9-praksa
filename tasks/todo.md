@@ -1,4 +1,20 @@
-# DP-6 todo (details in `tasks/plan.md`)
+# DP-7 todo (details in `tasks/plan.md`)
+
+- [x] 1. `quality.py` — red → green (`DP-7: Add shared data quality checks`)
+- [x] 2. Bad-row tests for pollution, weather and tourist — written first, shown red (committed with 3 and 4)
+- [x] 3. Pollution/weather checks in `to_silver` — green (`DP-7: Drop and count bad pollution and weather rows`)
+- [x] 4. `tourist.py` — green (`DP-7: Add tourist silver transformation with quality checks`)
+- [x] Checkpoint A: suite green, sample reports shown to the user (approved)
+- [x] 5. Handler: tourist reader, zero-rows guard, quality log line — red → green (`DP-7: Build silver tourist table and log quality counts`)
+- [x] 6. CDK: tourist dataset + IAM — red → green (`DP-7: Grant silver Lambda the tourist paths`)
+- [x] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user (approved)
+- [x] 7. `cdk diff` → deploy → invoke → CloudWatch + Athena checks (with confirmation) — all as expected
+- [x] 8. Docs in English (`DP-7: Update docs after silver tourist and quality checks`)
+- [x] 9. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer — review fixes committed, branch pushed; PR opened by the user
+
+---
+
+# DP-6 todo (archive)
 
 - [x] 1. Dev dependencies pinned to the pandas layer `:32` (`DP-6: Add pandas dev dependencies matching the Lambda layer`)
 - [x] 2. `ms_to_kmh` — red → green (`DP-6: Add wind speed conversion to km/h`)
@@ -13,7 +29,7 @@
 - [x] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user
 - [x] 10. `cdk diff` → deploy → invoke → Athena checks (with confirmation)
 - [x] 11. Docs in English (`DP-6: Update docs after silver transform`)
-- [ ] 12. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer
+- [x] 12. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer — PR #5 merged
 
 ---
 

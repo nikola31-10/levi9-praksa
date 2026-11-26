@@ -14,7 +14,7 @@ measurements from S3 are combined with the Tourist estimation API through the me
 | Working region | `eu-north-1` |
 | Source bucket | `levi9-praksa-2026-data` (`pollution/`, `weather/`) — **read-only** |
 | Tourist API token | Secrets Manager `tourist_estimate_token` (`eu-north-1`) |
-| Glue database (silver tables) | `nikola_lviv` (tables `pollution`, `weather`; queryable in Athena) |
+| Glue database (silver tables) | `nikola_lviv` (tables `pollution`, `weather`, `tourist`; queryable in Athena) |
 | Stack | Python 3.12, boto3, AWS SDK for pandas (awswrangler), AWS CDK (Python), pytest, ruff |
 
 Before working with the data, read `docs/data-profile.md` (schemas, time zones, duplicates, gaps,
@@ -31,13 +31,17 @@ silver schema, proposed JOIN). The spec of the current task is in `tasks/DP-<num
     `bronze/tourist/YYYY-MM-DD.json`; an existing file is skipped unless `"overwrite": true`;
   - `backfill_tourist.py` — invokes the tourist Lambda for every date in `bronze/pollution/`
     (dry run by default, `--run` to execute);
-  - `silver_transform/` — Lambda that rebuilds `silver/pollution/` and `silver/weather/` from bronze:
-    `transforms.py` holds the pure, unit-tested transformations (types, ISO 8601 time, m/s → km/h,
-    latest-delivery dedup, Lviv local `date`); `handler.py` does the I/O and writes Parquet partitioned by
-    `date` with `wr.s3.to_parquet(dataset=True, mode="overwrite", database=..., table=...)`, which also
-    registers the Glue table. pandas/awswrangler come from the official AWS SDK for pandas layer
-    (`AWSSDKPandas-Python312:32`), never from the asset. In Lambda the handler imports its sibling as
-    `transforms`, so `pyproject.toml` puts `src/silver_transform` on the pytest path.
+  - `silver_transform/` — Lambda that rebuilds `silver/pollution/`, `silver/weather/` and
+    `silver/tourist/` from bronze. Pure, unit-tested modules: `transforms.py` (pollution/weather: types,
+    ISO 8601 time, m/s → km/h, latest-delivery dedup, Lviv local `date`), `tourist.py` (bronze tourist
+    JSON → one row per city + day) and `quality.py` (shared checks and `QualityReport`: bad rows are
+    dropped and counted by reason — rules in `docs/data-profile.md` §7). `handler.py` does the I/O, logs
+    one JSON `silver_quality` line per table (rows in/out/dropped), skips unreadable tourist files, refuses
+    to write a table with no valid row, and writes Parquet partitioned by `date` with
+    `wr.s3.to_parquet(dataset=True, mode="overwrite", database=..., table=...)`, which also registers the
+    Glue table. pandas/awswrangler come from the official AWS SDK for pandas layer
+    (`AWSSDKPandas-Python312:32`), never from the asset. In Lambda the handler imports its siblings as
+    `transforms`/`tourist`/`quality`, so `pyproject.toml` puts `src/silver_transform` on the pytest path.
 - `tests/` — tests for the code in `src/` (unit tests for pure functions, moto for S3/Secrets Manager/Glue).
 - `infra/` — CDK app: stack `NikolaDataLakeStack` (`infra/infra/data_lake_stack.py`) with the S3
   data lake bucket (`bronze/`, `silver/`, `gold/`), the Glue database, and the bronze ingest, bronze tourist
@@ -73,8 +77,9 @@ aws lambda invoke --function-name <BronzeIngestFunctionName> --cli-read-timeout 
 aws lambda invoke --function-name <BronzeTouristFunctionName> --cli-binary-format raw-in-base64-out --payload '{"date":"2022-04-01"}' out.json
 python src/backfill_tourist.py          # dry run: list of dates
 python src/backfill_tourist.py --run    # invokes the Lambda per date; existing files are skipped
-# Silver: rebuild both tables (~1 min, idempotent), then query them in Athena (database nikola_lviv);
-# Athena query results go to s3://<DataLakeBucketName>/athena-results/ (outside the medallion prefixes)
+# Silver: rebuild all three tables (~1.5 min, idempotent), then query them in Athena (database nikola_lviv);
+# Athena query results go to s3://<DataLakeBucketName>/athena-results/ (outside the medallion prefixes).
+# Quality counts: CloudWatch Logs Insights on SilverTransformLogs, filter event = "silver_quality"
 aws lambda invoke --function-name <SilverTransformFunctionName> --cli-read-timeout 0 out.json
 ```
 
@@ -121,4 +126,6 @@ aws lambda invoke --function-name <SilverTransformFunctionName> --cli-read-timeo
   latest delivery (timestamp from the file name).
 - `measurement_pm10Atmo` is the string `"None"` (PM1.0, Plantower naming); pollution values are constant.
 - The Tourist API randomly returns `503` → retry with backoff is mandatory.
+- Silver drops bad rows instead of failing, so always check the `silver_quality` log line: only
+  `duplicate` is expected (every hour arrives in two files); any other reason is logged as `WARNING`.
 - Windows console: force UTF-8 output (city name `Iași`).

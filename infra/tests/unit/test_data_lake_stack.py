@@ -429,7 +429,7 @@ def test_lambda_asset_ignores_python_bytecode(monkeypatch, tmp_path):
 
 # --- Silver transform Lambda ---
 
-SILVER_DATASETS = ("pollution", "weather")
+SILVER_DATASETS = ("pollution", "weather", "tourist")
 # Exactly the Glue calls awswrangler makes for to_parquet(dataset=True, mode="overwrite") on a
 # first run and a rerun (traced with moto); no wildcard.
 SILVER_GLUE_ACTIONS = {
@@ -500,7 +500,7 @@ def test_silver_asset_contains_only_our_code():
         for p in SILVER_TRANSFORM_CODE.rglob("*")
         if p.is_file() and "__pycache__" not in p.parts
     )
-    assert files == ["__init__.py", "handler.py", "transforms.py"]
+    assert files == ["__init__.py", "handler.py", "quality.py", "tourist.py", "transforms.py"]
 
 
 def test_silver_function_gets_config_from_environment(template):
@@ -508,7 +508,7 @@ def test_silver_function_gets_config_from_environment(template):
     assert variables == {
         "DATA_LAKE_BUCKET": {"Ref": _template_bucket_id(template)},
         "CITY_LOCATION": CITY_LOCATION,
-        "DATASETS": "pollution,weather",
+        "DATASETS": "pollution,weather,tourist",
         "BRONZE_PREFIX": BRONZE_PREFIX,
         "SILVER_PREFIX": SILVER_PREFIX,
         "GLUE_DATABASE": GLUE_DATABASE,
@@ -526,7 +526,7 @@ def test_silver_uses_only_s3_and_glue(template):
     assert services == {"s3", "glue"}
 
 
-def test_silver_reads_only_bronze_pollution_and_weather(template):
+def test_silver_reads_only_its_bronze_inputs(template):
     read_resources = _s3_object_resources(_silver_statements(template), "s3:GetObject")
     bronze = {f'/{BRONZE_PREFIX}/{d}/*"]]}}' for d in SILVER_DATASETS}
     silver = {f'/{SILVER_PREFIX}/{d}/*"]]}}' for d in SILVER_DATASETS}
@@ -605,3 +605,15 @@ def test_silver_runs_never_overlap(template):
     # mode="overwrite" deletes and rewrites silver/<dataset>/ and its Glue partitions; two
     # overlapping runs would race on them, so at most one invocation may run at a time.
     assert _silver_function(template)["Properties"]["ReservedConcurrentExecutions"] == 1
+
+
+def test_silver_reads_tourist_bronze_and_writes_tourist_silver_only(template):
+    # DP-7: tourist files are not per location (bronze/tourist/YYYY-MM-DD.json); the grant must
+    # be exactly that prefix, never the whole bronze/ or silver/ layer.
+    statements = _silver_statements(template)
+    reads = _s3_object_resources(statements, "s3:GetObject")
+    writes = _s3_object_resources(statements, "s3:PutObject")
+    assert any(r.endswith(f'/{BRONZE_PREFIX}/tourist/*"]]}}') for r in reads)
+    assert any(r.endswith(f'/{SILVER_PREFIX}/tourist/*"]]}}') for r in writes)
+    for resource in reads + writes:
+        assert not resource.endswith((f'/{BRONZE_PREFIX}/*"]]}}', f'/{SILVER_PREFIX}/*"]]}}'))

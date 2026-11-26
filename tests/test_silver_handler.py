@@ -1,3 +1,6 @@
+import json
+import logging
+
 import awswrangler as wr
 import boto3
 import pandas as pd
@@ -172,7 +175,15 @@ def test_returns_summary_counts(aws):
 
     summary = _run(aws, "weather")
 
-    assert summary == {"files": 3, "rows": 2, "partitions": 2}
+    assert summary == {
+        "files": 3,
+        "files_rejected": 0,
+        "rows_in": 3,
+        "rows_out": 2,
+        "rows_dropped": 1,
+        "dropped": {"duplicate": 1},
+        "partitions": 2,
+    }
 
 
 def test_rerun_replaces_silver_instead_of_appending(aws):
@@ -210,16 +221,18 @@ def test_handler_processes_configured_datasets_from_env(aws, monkeypatch):
     _bronze_weather(aws)
     monkeypatch.setenv("DATA_LAKE_BUCKET", BUCKET)
     monkeypatch.setenv("CITY_LOCATION", LOCATION)
-    monkeypatch.setenv("DATASETS", "pollution,weather")
+    _bronze_tourist(aws)
+    monkeypatch.setenv("DATASETS", "pollution,weather,tourist")
     monkeypatch.setenv("BRONZE_PREFIX", "bronze")
     monkeypatch.setenv("SILVER_PREFIX", "silver")
     monkeypatch.setenv("GLUE_DATABASE", DATABASE)
 
     result = silver.handler({}, None)
 
-    assert result == {
-        "pollution": {"files": 2, "rows": 1, "partitions": 1},
-        "weather": {"files": 3, "rows": 2, "partitions": 2},
+    assert {dataset: (r["files"], r["rows_out"]) for dataset, r in result.items()} == {
+        "pollution": (2, 1),
+        "weather": (3, 2),
+        "tourist": (2, 4),
     }
 
 
@@ -248,3 +261,261 @@ def test_oversized_bronze_file_fails_before_silver_is_touched(aws):
         _run(aws, "pollution")
 
     assert _silver_keys(aws, "pollution") == before
+
+
+# --- DP-7: tourist table, data quality and logging ---------------------------------------------
+
+
+def _put_tourist(s3, day: str, info: list | None = None, *, body: bytes | None = None) -> None:
+    if body is None:
+        body = json.dumps({"for_date": day, "info": info}, ensure_ascii=False).encode("utf-8")
+    s3.put_object(Bucket=BUCKET, Key=f"bronze/tourist/{day}.json", Body=body)
+
+
+def _bronze_tourist(s3) -> None:
+    """Two days, two cities each (Iași checks that UTF-8 survives the round trip)."""
+    _put_tourist(
+        s3,
+        "2022-04-01",
+        [
+            {"name": "Lviv", "estimated_no_people": 19709},
+            {"name": "Iași", "estimated_no_people": 12369},
+        ],
+    )
+    _put_tourist(
+        s3,
+        "2022-04-02",
+        [
+            {"name": "Lviv", "estimated_no_people": 21000},
+            {"name": "Iași", "estimated_no_people": 0},
+        ],
+    )
+
+
+def _quality_lines(caplog) -> dict[str, dict]:
+    """The structured quality log line of each dataset, parsed from JSON."""
+    lines = {}
+    for record in caplog.records:
+        try:
+            payload = json.loads(record.getMessage())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict) and payload.get("event") == "silver_quality":
+            lines[payload["dataset"]] = {**payload, "level": record.levelname}
+    return lines
+
+
+def test_tourist_table_has_one_row_per_city_and_day(aws):
+    _bronze_tourist(aws)
+
+    summary = _run(aws, "tourist")
+
+    df = wr.s3.read_parquet(f"s3://{BUCKET}/silver/tourist/", dataset=True)
+    rows = sorted(zip(df["date"].astype(str), df["city"], df["estimated_no_people"], strict=True))
+    assert rows == [
+        ("2022-04-01", "Iași", 12369),
+        ("2022-04-01", "Lviv", 19709),
+        ("2022-04-02", "Iași", 0),
+        ("2022-04-02", "Lviv", 21000),
+    ]
+    assert summary["partitions"] == 2
+
+
+def test_tourist_glue_table_is_partitioned_by_date(aws):
+    _bronze_tourist(aws)
+
+    _run(aws, "tourist")
+
+    table = boto3.client("glue", region_name=REGION).get_table(
+        DatabaseName=DATABASE, Name="tourist"
+    )["Table"]
+    columns = {c["Name"]: c["Type"] for c in table["StorageDescriptor"]["Columns"]}
+    assert table["PartitionKeys"] == [{"Name": "date", "Type": "date"}]
+    assert table["StorageDescriptor"]["Location"] == f"s3://{BUCKET}/silver/tourist/"
+    assert columns == {"city": "string", "estimated_no_people": "bigint"}
+    assert _glue_partitions("tourist") == [["2022-04-01"], ["2022-04-02"]]
+
+
+def test_bad_pollution_row_is_dropped_and_counted(aws):
+    _bronze_pollution(aws)
+    # Deliberately bad: a negative PM2.5 concentration for another hour.
+    _put_bronze(aws, "pollution", "01-04-2022", "2022-04-01-21-20-43", "None,-3.1,40.4", HOUR_2)
+
+    summary = _run(aws, "pollution")
+
+    df = wr.s3.read_parquet(f"s3://{BUCKET}/silver/pollution/", dataset=True)
+    assert df["time_nano"].tolist() == [HOUR_1]
+    assert summary["dropped"] == {"out_of_range": 1, "duplicate": 1}
+    assert (summary["rows_in"], summary["rows_out"], summary["rows_dropped"]) == (3, 1, 2)
+
+
+def test_bad_weather_row_is_dropped_and_counted(aws):
+    _bronze_weather(aws)
+    # Deliberately bad: humidity 140 % and a non-numeric temperature, in two more hours.
+    hour_3 = HOUR_2 + 3_600_000_000_000
+    _put_bronze(
+        aws, "weather", "01-04-2022", "2022-04-01-22-20-43",
+        "3.10,1.00,1000,140,0.50,40,2.00,180,4.00", hour_3,
+    )  # fmt: skip
+    _put_bronze(
+        aws, "weather", "02-04-2022", "2022-04-01-23-20-43",
+        "warm,1.00,1000,80,0.50,40,2.00,180,4.00", hour_3 + 3_600_000_000_000,
+    )  # fmt: skip
+
+    summary = _run(aws, "weather")
+
+    df = wr.s3.read_parquet(f"s3://{BUCKET}/silver/weather/", dataset=True)
+    assert sorted(df["time_nano"].tolist()) == [HOUR_1, HOUR_2]
+    assert summary["dropped"] == {"non_numeric": 1, "out_of_range": 1, "duplicate": 1}
+
+
+def test_bad_tourist_row_is_dropped_and_counted(aws):
+    # Deliberately bad: a negative number of visitors.
+    _put_tourist(
+        aws,
+        "2022-04-01",
+        [
+            {"name": "Lviv", "estimated_no_people": 19709},
+            {"name": "Kyiv", "estimated_no_people": -5},
+        ],
+    )
+
+    summary = _run(aws, "tourist")
+
+    df = wr.s3.read_parquet(f"s3://{BUCKET}/silver/tourist/", dataset=True)
+    assert df["city"].tolist() == ["Lviv"]
+    assert summary["dropped"] == {"out_of_range": 1}
+
+
+def test_unreadable_tourist_files_are_skipped_and_counted(aws, caplog):
+    _bronze_tourist(aws)
+    _put_tourist(aws, "2022-04-03", body=b"<html>gateway timeout</html>")
+    _put_tourist(aws, "2022-04-04", body=b"{" + b" " * silver.MAX_BRONZE_OBJECT_BYTES + b"}")
+    caplog.set_level(logging.INFO)
+
+    summary = _run(aws, "tourist")
+
+    assert (summary["files"], summary["files_rejected"], summary["rows_out"]) == (4, 2, 4)
+    rejected = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("2022-04-03.json" in message for message in rejected)
+    assert any("2022-04-04.json" in message and "too large" in message for message in rejected)
+
+
+def test_logs_one_structured_quality_line_per_dataset(aws, caplog):
+    _bronze_weather(aws)
+    caplog.set_level(logging.INFO)
+
+    _run(aws, "weather")
+
+    line = _quality_lines(caplog)["weather"]
+    assert line == {
+        "event": "silver_quality",
+        "dataset": "weather",
+        "files": 3,
+        "files_rejected": 0,
+        "rows_in": 3,
+        "rows_out": 2,
+        "rows_dropped": 1,
+        "dropped": {"duplicate": 1},
+        "level": "INFO",
+    }
+
+
+def test_quality_line_is_a_warning_when_bad_rows_were_dropped(aws, caplog):
+    # Duplicates are expected (two deliveries per hour); any other reason needs attention.
+    _bronze_tourist(aws)
+    _put_tourist(aws, "2022-04-03", [{"name": "", "estimated_no_people": 1}])
+    caplog.set_level(logging.INFO)
+
+    _run(aws, "tourist")
+
+    line = _quality_lines(caplog)["tourist"]
+    assert line["level"] == "WARNING"
+    assert line["dropped"] == {"empty": 1}
+
+
+def test_quality_log_does_not_contain_row_values(aws, caplog):
+    _put_tourist(
+        aws,
+        "2022-04-01",
+        [
+            {"name": "Lviv", "estimated_no_people": 19709},
+            {"name": "Kyiv", "estimated_no_people": -5},
+        ],
+    )
+    caplog.set_level(logging.DEBUG)
+
+    _run(aws, "tourist")
+
+    assert "Kyiv" not in caplog.text
+    assert "19709" not in caplog.text
+
+
+def test_no_valid_rows_fails_and_keeps_the_old_silver_table(aws, caplog):
+    _bronze_pollution(aws)
+    _run(aws, "pollution")
+    before = _silver_keys(aws, "pollution")
+    for key in silver.list_keys(aws, BUCKET, "bronze/pollution/"):
+        aws.delete_object(Bucket=BUCKET, Key=key)
+    _put_bronze(aws, "pollution", "01-04-2022", "2022-04-01-00-20-43", "None,-1,40.4", HOUR_1)
+    caplog.set_level(logging.INFO)
+
+    with pytest.raises(ValueError, match="No valid rows"):
+        _run(aws, "pollution")
+
+    assert _silver_keys(aws, "pollution") == before
+    # The reason is still in the log, so CloudWatch shows why the run failed.
+    assert _quality_lines(caplog)["pollution"]["dropped"] == {"out_of_range": 1}
+
+
+def test_only_rejected_tourist_files_fails_without_writing(aws):
+    _put_tourist(aws, "2022-04-01", body=b"not json")
+
+    with pytest.raises(ValueError, match="No valid rows"):
+        _run(aws, "tourist")
+
+    assert _silver_keys(aws, "tourist") == []
+
+
+def test_empty_tourist_prefix_raises(aws):
+    with pytest.raises(ValueError, match="No bronze files"):
+        _run(aws, "tourist")
+
+
+# --- review findings (code review + security audit) --------------------------------------------
+
+
+def test_tourist_file_in_a_subfolder_is_rejected_not_read(aws, caplog):
+    # A stray copy (bronze/tourist/x/2022-04-01.json) with a different count used to turn the
+    # real day into a conflicting duplicate and drop it for every city.
+    _bronze_tourist(aws)
+    aws.put_object(
+        Bucket=BUCKET,
+        Key="bronze/tourist/backup/2022-04-01.json",
+        Body=json.dumps(
+            {"for_date": "2022-04-01", "info": [{"name": "Lviv", "estimated_no_people": 999}]}
+        ).encode(),
+    )
+    caplog.set_level(logging.INFO)
+
+    summary = _run(aws, "tourist")
+
+    assert (summary["files"], summary["files_rejected"], summary["rows_out"]) == (3, 1, 4)
+    assert summary["dropped"] == {}
+    assert any("backup/2022-04-01.json" in r.getMessage() for r in caplog.records)
+
+
+def test_tourist_file_that_cannot_be_fetched_is_rejected(aws, monkeypatch, caplog):
+    # E.g. deleted between listing and reading, or encrypted with a key the role cannot use.
+    _bronze_tourist(aws)
+    listed = silver.list_keys
+    monkeypatch.setattr(
+        silver, "list_keys", lambda *args: [*listed(*args), "bronze/tourist/2022-04-09.json"]
+    )
+    caplog.set_level(logging.INFO)
+
+    summary = _run(aws, "tourist")
+
+    assert (summary["files"], summary["files_rejected"], summary["rows_out"]) == (3, 1, 4)
+    rejected = [r.getMessage() for r in caplog.records if "2022-04-09.json" in r.getMessage()]
+    assert rejected and "NoSuchKey" in rejected[0]
