@@ -92,15 +92,41 @@ Glue database `dp_nikola`.
 
 ## Acceptance criteria
 
-- [ ] A Lambda builds `gold/city_daily/` from silver pollution, weather and tourist with
+- [x] A Lambda builds `gold/city_daily/` from silver pollution, weather and tourist with
       `wr.s3.to_parquet(dataset=True, mode="overwrite", database="dp_nikola", table="city_daily", dtype=...)`,
       no partitions.
-- [ ] The Glue table `dp_nikola.city_daily` has exactly the 15 columns of the gold schema, in that order, with
+- [x] The Glue table `dp_nikola.city_daily` has exactly the 15 columns of the gold schema, in that order, with
       those types.
-- [ ] The metrics follow the calculation rules (local day, each measurement once, separate daily aggregation,
+- [x] The metrics follow the calculation rules (local day, each measurement once, separate daily aggregation,
       tourist left join, 2022-03-30 – 2022-05-16 only, incomplete days kept, nulls skipped, no rounding);
       unit tests cover every metric and the null cases.
-- [ ] Athena: `SELECT * FROM dp_nikola.city_daily ORDER BY date` returns 48 rows, one per date.
-- [ ] Least-privilege IAM for the gold Lambda; `cdk diff` touches only our resources.
-- [ ] `ruff check`, `ruff format --check` and `pytest` pass.
+- [x] Athena: `SELECT * FROM dp_nikola.city_daily ORDER BY date` returns 48 rows, one per date.
+- [x] Least-privilege IAM for the gold Lambda; `cdk diff` touches only our resources.
+- [x] `ruff check`, `ruff format --check` and `pytest` pass.
 - [ ] Commit messages are `DP-8: ...`; the PR to `develop` is open with the review report and the control-question answer.
+      *(Ticked in the first commit of the next ticket, once the PR is open.)*
+
+## Decisions (confirmed before `/build`)
+
+1. Our stack creates the Glue database `dp_nikola` (checked free on 2026-11-26; other interns use the same
+   `dp_<name>` pattern) for the gold table only; silver stays in `nikola_lviv` and gold reads it straight from S3.
+2. A date spine guarantees one row per date even without data (`hours_measured = 0`, NULL averages).
+3. `pm25_above_who` is NULL when `pm25_avg` is NULL.
+4. A repeated measurement in silver stops the gold run before anything is written.
+
+## Result
+
+- New Lambda `GoldTransformFunction` (`src/gold_transform/`: pure `city_daily.py` + I/O `handler.py`, same pandas
+  layer) and Glue database `dp_nikola`. `cdk diff` only added our resources (database, Lambda, role, policy, log
+  group, output); nothing existing changed. IAM: read `silver/{pollution,weather,tourist}/*`, put/delete
+  `gold/city_daily/*`, Glue `GetTable`/`CreateTable`/`UpdateTable`/`GetPartitions` on `dp_nikola` only (the exact
+  calls awswrangler makes, traced with moto).
+- First run (2026-11-26): 9 s, 340 MB of 512 MB, one `gold_summary` line at INFO: 48 rows, 48 dates,
+  45 complete days, no day without pollution, weather or tourists.
+- Athena: `SELECT * FROM dp_nikola.city_daily ORDER BY date` → **48 rows, one per date** (2022-03-30 –
+  2022-05-16); Glue columns, order and types = the gold schema, no partitions. 2022-04-20 recomputed by hand from
+  silver matches every column; over all 48 days `hours_measured` matches exactly, averages within 1.1e-14.
+- Found on the way (documented in `docs/data-profile.md` §4.6–4.7): by Lviv local day the incomplete days have
+  10 (03-30), 19 (04-20) and 12 (05-16) measurements; the DP-1 profile missed two of the three extra gaps on
+  2022-04-20. No rounding → averages carry last-digit float noise (`28.429999999999993`); DP-13 comparisons need
+  a tolerance (§8).

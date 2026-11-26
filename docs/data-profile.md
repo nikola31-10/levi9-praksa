@@ -57,6 +57,7 @@ plus a few edge cases.
   is in `bronze/tourist/YYYY-MM-DD.json` (Lambda `BronzeTouristFunction`, backfill
   `src/backfill_tourist.py`). Lviv in bronze: 18 412 – 43 348, mean 27 109 (same as above).
   **In silver (DP-7):** one row per city and day in `nikola_lviv.tourist` (§6, quality checks §7).
+  **In gold (DP-8):** the Lviv count is the `tourists` column of `dp_nikola.city_daily` (§8).
 
 ---
 
@@ -164,11 +165,17 @@ April–May in Lviv.
 ### Both datasets
 
 5. **2 hours are missing every night:** `time_date` hours `00` and `01` (UTC 22:07 and 23:07,
-   Lviv 01:07 and 02:07) do not exist on any day → 49 gaps of 3 h.
-6. **Additional gaps:** `2022-04-20 14:07` is missing in both datasets; `2022-04-20 15:07` and
-   `2022-04-20 23:07` have only one delivery. Pollution for `2022-05-16 12:07` has only one
-   delivery (hence 2059 vs 2060 files).
-7. **The first and last days are incomplete** (11 hours each: 30 March from 13:07, 16 May until 12:07).
+   Lviv 01:07 and 02:07) do not exist on any day (47 nights → 94 missing hours).
+6. **Additional gaps on 2022-04-20** (corrected in DP-8 from the silver tables; the DP-1 profile listed
+   only the first one): three more hours are missing in both datasets — UTC 12:07, 19:07 and 20:07
+   (`time_date` 14:07, 21:07, 22:07; Lviv 15:07, 22:07, 23:07). Together with the nightly gaps that is
+   97 missing hours in the range. `2022-04-20 15:07` and `2022-04-20 23:07` (`time_date`) have only one
+   delivery. Pollution for `2022-05-16 12:07` has only one delivery (hence 2059 vs 2060 files).
+7. **Measurements per Lviv local day** (the silver/gold `date`): a full day has **22**; 45 of the 48
+   days are full. Incomplete: **2022-03-30 = 10** (from Lviv 14:07; the 21:07 UTC measurement already
+   belongs to 31 March in Lviv), **2022-04-20 = 19** (item 6) and **2022-05-16 = 12** (until Lviv 15:07,
+   including the 21:07 UTC measurement of 15 May). Counted by `time_date` (UTC+2) the first and last
+   days would have 11 each — that is not the local day.
 8. **Time zone:** `time_date` has no zone marker and is not Lviv local time (UTC+2 instead of
    UTC+3) → do not use `time_date` directly for local analyses (day of week, time of day).
 9. Empty fields: there are no empty strings in any column; the only "empty" value is `"None"`
@@ -341,3 +348,87 @@ A skipped file adds `{"event": "silver_rejected_file", "key": "...", "reason": "
 | tourist | 48 (0 rejected) | 240 | 240 | — |
 
 No real row is bad today: only the expected duplicates are dropped. 81 s, 360 MB of 1024 MB.
+
+---
+
+## 8. Gold layer (DP-8)
+
+Built by the Lambda `GoldTransformFunction` (`src/gold_transform/`) from the three silver tables, which it
+reads straight from S3 (`wr.s3.read_parquet(dataset=True)`, no Glue/Athena call). Every run rebuilds the whole
+table (`mode="overwrite"`, idempotent); run it after silver. Pure, unit-tested logic in `city_daily.py`; the
+handler only reads, checks, logs and writes.
+
+| Table | Path | Rows | Partitions |
+|---|---|---|---|
+| `dp_nikola.city_daily` | `gold/city_daily/<file>.parquet` | 48 (2022-03-30 – 2022-05-16) | none |
+
+The Glue database `dp_nikola` (the `dp_<name>` name the ticket and DP-13 use) is created by our stack and
+holds only the gold table; silver stays in `nikola_lviv`.
+
+### Schema — the contract for DP-13
+
+**One row = one city and one local day.** Names, order and Glue types are fixed: they are passed as `dtype` to
+`wr.s3.to_parquet` from `city_daily.GOLD_SCHEMA`, and a test checks the registered Glue table against them.
+
+| # | Column | Type | Lviv source / rule |
+|---|---|---|---|
+| 1 | `city` | string | `Lviv` (as in the Tourist API), NFC |
+| 2 | `country` | string | `Ukraine` |
+| 3 | `station_id` | bigint | `1979` (from `CITY_LOCATION` `1979 - Zelena 27, Lviv, Ukraine`) |
+| 4 | `date` | date | Lviv local date (`Europe/Kyiv`) = the silver `date` partition |
+| 5 | `pm25_avg` | double | mean of silver `pm2_5` (= `measurement_pm25Atmo`) that day |
+| 6 | `pm10_avg` | double | mean of silver `pm10` (= `measurement_pm100Atmo`, PM10; **not** `pm10Atmo`, which is PM1.0) |
+| 7 | `pm25_max` | double | max of silver `pm2_5` that day |
+| 8 | `pm25_above_who` | boolean | `pm25_avg > 15` (WHO 2021 daily guideline, strictly greater); NULL if `pm25_avg` is NULL |
+| 9 | `temperature_avg` | double | mean of silver `temperature`, °C |
+| 10 | `humidity_avg` | double | mean of silver `humidity`, % |
+| 11 | `wind_speed_avg` | double | mean of silver `wind_speed_kmh`, km/h |
+| 12 | `hours_measured` | bigint | distinct pollution `time_nano` that day; 0 if none |
+| 13 | `is_complete_day` | boolean | `hours_measured >= 20` (never NULL) |
+| 14 | `tourists` | bigint | silver `tourist.estimated_no_people` for `city = 'Lviv'` (NFC match) that day; NULL if none |
+| 15 | `exposure_index` | double | `tourists × pm25_avg`; NULL if either is NULL |
+
+### Calculation rules
+
+- **Local day:** silver already converts `time_nano` (UTC) to `Europe/Kyiv` and stores the local date as `date`,
+  so gold groups by it directly.
+- **Every measurement once:** silver keeps one row per hour (weather: the latest delivery), so gold does not
+  deduplicate again. A repeated `time_nano` (or two tourist counts for one city and day) is a broken contract:
+  the run fails before writing.
+- **Pollution and weather are aggregated per day separately, then joined on `date`; tourists are left-joined**
+  by city and date, so the row exists without them.
+- **Date spine:** exactly one row for every date from 2022-03-30 to 2022-05-16 (48), even if a day had no data
+  at all (then `hours_measured = 0`, the averages are NULL); dates outside the range are dropped.
+- **Incomplete days stay** (`is_complete_day = false`); averages skip NULLs; **nothing is rounded**.
+
+### Checks and log line
+
+The run fails **before writing** (the previous gold table stays) if a silver table has no files, `pollution` or
+`weather` has no row in the date range, a station table holds another `location` than `CITY_LOCATION`, or a
+measurement is repeated. One JSON line per run in `GoldTransformLogs` (counts only; `WARNING` if any day lacks a
+source), also returned by the Lambda:
+
+```json
+{"event": "gold_summary", "table": "city_daily", "rows": 48, "dates": 48, "complete_days": 45,
+ "days_without_pollution": 0, "days_without_weather": 0, "days_without_tourists": 0}
+```
+
+### Results of the first run (2026-11-26)
+
+- 9 s, 340 MB of 512 MB; one Parquet file of 11 KB in `gold/city_daily/`, no partition folders.
+- Athena: `SELECT * FROM dp_nikola.city_daily ORDER BY date` → **48 rows, 48 distinct dates**; Glue columns =
+  the contract (Athena shows `string` as `varchar`), 0 partition keys; 45 complete days (incomplete: 2022-03-30
+  = 10 h, 2022-04-20 = 19 h, 2022-05-16 = 12 h, §4.7); tourists on all 48 days.
+- Values: pollution is constant (§4.1), so `pm25_avg = pm25_max ≈ 28.43`, `pm10_avg ≈ 40.4` and
+  `pm25_above_who = true` every day — the exposure index only varies with the tourists (max 1 232 383.64 on
+  2022-04-24, Orthodox Easter).
+- Checked by hand against silver in Athena: 2022-04-20 matches in every column, and over all 48 days
+  `hours_measured` matches exactly and the averages differ by at most 1.1e-14.
+
+### Comparing gold numbers (DP-13)
+
+There is no rounding, so floating-point averages carry their last-digit noise: pandas gives
+`pm25_avg = 28.429999999999993` on most days (the mean of 22 × 28.43), and Athena's `avg()` over the same silver
+rows can differ in the last digits (e.g. `40.4` vs `40.400000000000006`). **Compare gold values with a
+tolerance** (e.g. `abs(a - b) < 1e-9`), never with `=`; flags (`pm25_above_who`, `is_complete_day`) and
+counts (`hours_measured`, `tourists`) are exact.
