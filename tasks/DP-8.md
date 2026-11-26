@@ -138,3 +138,7 @@ Glue database `dp_nikola`.
   `:15.000Z` made it flaky). Docs: §4.6 wording, destroy note in §8, `pyproject.toml` comment on the two
   `handler.py` files. Not changed: implausible values are range-checked in silver (§7), not again in gold;
   `s3:List*` on the bucket is the known DP-6 follow-up L4.
+- Redeploy with the review fixes (confirmed): `cdk diff` changed only the `GoldTransformFunction` code
+  (`Code.S3Key`). Rerun (2026-11-26): `gold_summary` at INFO (48 rows, 48 dates, 45 complete days, no day without
+  a source), 0 warnings/errors, 8.8 s, 365 MB of 512 MB; Athena `SELECT * FROM dp_nikola.city_daily ORDER BY
+  date` → 48 rows, 48 distinct dates.
