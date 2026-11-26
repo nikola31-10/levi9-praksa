@@ -16,10 +16,12 @@ known-first-party = [
     "transforms",
     "quality",
     "tourist",
+    "gold_transform",
+    "city_daily",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["infra/tests", "tests"]
-# src/silver_transform is on the path because, inside Lambda, the handler imports its sibling
-# module as `transforms` (the asset root is that folder).
-pythonpath = ["infra", "src", "src/silver_transform"]
+# src/silver_transform and src/gold_transform are on the path because, inside Lambda, each handler
+# imports its sibling modules directly (e.g. `transforms`, `city_daily`; the asset root is that folder).
+pythonpath = ["infra", "src", "src/silver_transform", "src/gold_transform"]
