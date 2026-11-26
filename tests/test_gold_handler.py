@@ -237,8 +237,32 @@ def test_log_contains_no_row_values(aws, caplog):
 
     gold.build_gold(**CONFIG)
 
-    assert "19709" not in caplog.text
-    assert "15.0" not in caplog.text
+    # Only our module's records: botocore/moto DEBUG output holds S3 XML with timestamps such as
+    # "...:15.000Z", which made a whole-log check flaky.
+    ours = "\n".join(r.getMessage() for r in caplog.records if r.pathname == gold.__file__)
+    assert "gold_summary" in ours
+    assert "19709" not in ours
+    assert "15.0" not in ours
+
+
+def test_writes_with_the_gold_schema_as_dtype(aws, monkeypatch):
+    # The Glue types must come from the contract, not from whatever pandas dtypes reach the writer.
+    _seed_silver()
+    calls = []
+    real_to_parquet = wr.s3.to_parquet
+
+    def spy(**kwargs):
+        calls.append(kwargs)
+        return real_to_parquet(**kwargs)
+
+    monkeypatch.setattr(gold.wr.s3, "to_parquet", spy)
+
+    gold.build_gold(**CONFIG)
+
+    assert len(calls) == 1
+    assert calls[0]["dtype"] == city_daily.GOLD_SCHEMA
+    assert "partition_cols" not in calls[0]
+    assert calls[0]["mode"] == "overwrite"
 
 
 # --- guards: nothing is written ----------------------------------------------------------------
@@ -258,6 +282,17 @@ def test_silver_without_rows_in_the_date_range_fails_before_writing(aws):
     _write_silver("weather", _weather([(date(2022, 5, 1), 9, 4.0)]))
 
     with pytest.raises(ValueError, match="weather"):
+        gold.build_gold(**CONFIG)
+    assert _gold_keys(aws) == []
+
+
+def test_no_tourist_row_for_the_city_in_the_range_fails_before_writing(aws):
+    # Single days without tourists are allowed (NULL), but none at all means a broken source:
+    # it must not silently blank the tourists/exposure columns of the whole table.
+    _seed_silver()
+    _write_silver("tourist", _tourist([("Kyiv", 30714, D1), ("Lviv", 5, date(2022, 5, 1))]))
+
+    with pytest.raises(ValueError, match="tourist"):
         gold.build_gold(**CONFIG)
     assert _gold_keys(aws) == []
 

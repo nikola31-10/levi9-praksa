@@ -167,7 +167,7 @@ April–May in Lviv.
 5. **2 hours are missing every night:** `time_date` hours `00` and `01` (UTC 22:07 and 23:07,
    Lviv 01:07 and 02:07) do not exist on any day (47 nights → 94 missing hours).
 6. **Additional gaps on 2022-04-20** (corrected in DP-8 from the silver tables; the DP-1 profile listed
-   only the first one): three more hours are missing in both datasets — UTC 12:07, 19:07 and 20:07
+   only the first one): three hours in total are missing in both datasets — UTC 12:07, 19:07 and 20:07
    (`time_date` 14:07, 21:07, 22:07; Lviv 15:07, 22:07, 23:07). Together with the nightly gaps that is
    97 missing hours in the range. `2022-04-20 15:07` and `2022-04-20 23:07` (`time_date`) have only one
    delivery. Pollution for `2022-05-16 12:07` has only one delivery (hence 2059 vs 2060 files).
@@ -363,7 +363,8 @@ handler only reads, checks, logs and writes.
 | `dp_nikola.city_daily` | `gold/city_daily/<file>.parquet` | 48 (2022-03-30 – 2022-05-16) | none |
 
 The Glue database `dp_nikola` (the `dp_<name>` name the ticket and DP-13 use) is created by our stack and
-holds only the gold table; silver stays in `nikola_lviv`.
+holds only the gold table; silver stays in `nikola_lviv`. `cdk destroy` drops the database and its table
+entry (the Parquet files go with the bucket).
 
 ### Schema — the contract for DP-13
 
@@ -404,7 +405,8 @@ holds only the gold table; silver stays in `nikola_lviv`.
 ### Checks and log line
 
 The run fails **before writing** (the previous gold table stays) if a silver table has no files, `pollution` or
-`weather` has no row in the date range, a station table holds another `location` than `CITY_LOCATION`, or a
+`weather` has no row in the date range, `tourist` has no row for the city in the range (a single day
+without tourists is allowed and gives NULL), a station table holds another `location` than `CITY_LOCATION`, or a
 measurement is repeated. One JSON line per run in `GoldTransformLogs` (counts only; `WARNING` if any day lacks a
 source), also returned by the Lambda:
 

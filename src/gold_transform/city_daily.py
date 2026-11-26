@@ -86,7 +86,8 @@ def daily_weather(weather: pd.DataFrame) -> pd.DataFrame:
 
 def daily_tourists(tourist: pd.DataFrame, city: str) -> pd.DataFrame:
     """Per local date: the city's estimated number of tourists (silver keeps all cities)."""
-    own = tourist[tourist["city"].map(nfc) == nfc(city)]
+    # na_action="ignore": a row without a city name is simply not ours (it must not crash the run).
+    own = tourist[tourist["city"].map(nfc, na_action="ignore") == nfc(city)]
     repeated = own[DATE].duplicated()
     if repeated.any():
         raise ValueError(

@@ -116,6 +116,11 @@ def build_gold(
     for dataset in STATION_TABLES:
         check_station(silver[dataset], dataset, location)
         check_rows_in_range(silver[dataset], dataset, date_from, date_to)
+    # A single day without tourists stays a row with NULL tourists, but none in the whole range
+    # means a broken tourist source: refuse to blank those columns of the whole table.
+    check_rows_in_range(
+        city_daily.daily_tourists(silver["tourist"], city), "tourist", date_from, date_to
+    )
 
     gold = city_daily.build_city_daily(
         silver["pollution"],

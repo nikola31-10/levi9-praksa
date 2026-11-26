@@ -202,6 +202,16 @@ def test_daily_tourists_matches_the_city_name_in_nfc_form():
     assert result["tourists"].tolist() == [300]
 
 
+def test_daily_tourists_ignores_a_row_without_a_city_name():
+    tourist = pd.concat(
+        [tourist_rows([("Lviv", 100, D1)]), tourist_rows([(None, 999, D2)])], ignore_index=True
+    )
+
+    result = city_daily.daily_tourists(tourist, "Lviv")
+
+    assert result["tourists"].tolist() == [100]
+
+
 def test_daily_tourists_rejects_two_counts_for_one_day():
     tourist = tourist_rows([("Lviv", 100, D1), ("Lviv", 100, D1)])
 

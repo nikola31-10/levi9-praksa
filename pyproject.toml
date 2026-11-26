@@ -24,4 +24,6 @@ known-first-party = [
 testpaths = ["infra/tests", "tests"]
 # src/silver_transform and src/gold_transform are on the path because, inside Lambda, each handler
 # imports its sibling modules directly (e.g. `transforms`, `city_daily`; the asset root is that folder).
+# Both folders contain a handler.py: in tests import it as `silver_transform.handler` or
+# `gold_transform.handler`, never as a bare `handler`.
 pythonpath = ["infra", "src", "src/silver_transform", "src/gold_transform"]

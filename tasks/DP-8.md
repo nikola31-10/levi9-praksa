@@ -130,3 +130,11 @@ Glue database `dp_nikola`.
   10 (03-30), 19 (04-20) and 12 (05-16) measurements; the DP-1 profile missed two of the three extra gaps on
   2022-04-20. No rounding → averages carry last-digit float noise (`28.429999999999993`); DP-13 comparisons need
   a tolerance (§8).
+- Code review + security audit (independent agents, at `688cb83`): no critical/high findings. Fixed test-first —
+  a whole-range absence of the city's tourist rows now fails the run before writing (it used to blank
+  `tourists`/`exposure_index` in all 48 rows; single missing days still give NULL); a tourist row without a city
+  name no longer crashes the run; new test that `dtype=GOLD_SCHEMA` reaches `wr.s3.to_parquet` (shown red with
+  `dtype` removed); the log-content test only reads our module's records (botocore DEBUG timestamps such as
+  `:15.000Z` made it flaky). Docs: §4.6 wording, destroy note in §8, `pyproject.toml` comment on the two
+  `handler.py` files. Not changed: implausible values are range-checked in silver (§7), not again in gold;
+  `s3:List*` on the bucket is the known DP-6 follow-up L4.
