@@ -1,8 +1,8 @@
 # DP-8 todo (details in `tasks/plan.md`)
 
 - [x] 0. Check in the shared account that the Glue database `dp_nikola` is free — free (2026-11-26)
-- [ ] 1. `daily_pollution` / `daily_weather` — red → green
-- [ ] 2. `daily_tourists` / `build_city_daily` — red → green
+- [x] 1. `daily_pollution` / `daily_weather` — red → green (`DP-8: Add daily pollution and weather aggregates`)
+- [x] 2. `daily_tourists` / `build_city_daily` — red → green (`DP-8: Build city_daily rows with tourist join and gold metrics`)
 - [ ] Checkpoint A: suite green, 48 rows from the real silver shown to the user
 - [ ] 3. Gold handler (moto S3 + Glue) — red → green
 - [ ] 4. CDK: Glue DB `dp_nikola`, gold Lambda, IAM — red → green
