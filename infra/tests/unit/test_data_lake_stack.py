@@ -12,6 +12,15 @@ from infra.data_lake_stack import (
     BRONZE_TOURIST_CODE,
     CITY_LOCATION,
     GLUE_DATABASE,
+    GOLD_CITY,
+    GOLD_COUNTRY,
+    GOLD_DATABASE,
+    GOLD_DATE_FROM,
+    GOLD_DATE_TO,
+    GOLD_PREFIX,
+    GOLD_STATION_ID,
+    GOLD_TABLE,
+    GOLD_TRANSFORM_CODE,
     MEDALLION_LAYERS,
     SILVER_PREFIX,
     SILVER_TRANSFORM_CODE,
@@ -132,7 +141,8 @@ def test_stack_name_is_unique_to_owner():
 
 def test_log_groups_are_deleted_with_stack(template):
     log_groups = template.find_resources("AWS::Logs::LogGroup")
-    assert len(log_groups) == 4  # BucketDeployment + bronze ingest + bronze tourist + silver
+    # BucketDeployment + bronze ingest + bronze tourist + silver + gold
+    assert len(log_groups) == 5
     for log_group_id, log_group in log_groups.items():
         assert log_group["DeletionPolicy"] == "Delete"
         # Each Lambda must write to its own stack-owned group, not an implicit orphaned one.
@@ -288,8 +298,8 @@ def test_tourist_config_constants():
 
 def test_tourist_function_is_separate_from_ingest(template):
     assert _tourist_function(template) != _ingest_function(template)
-    # bronze ingest + bronze tourist + silver transform + auto-delete + BucketDeployment
-    template.resource_count_is("AWS::Lambda::Function", 5)
+    # bronze ingest + bronze tourist + silver + gold transform + auto-delete + BucketDeployment
+    template.resource_count_is("AWS::Lambda::Function", 6)
 
 
 def test_tourist_function_runtime_and_limits(template):
@@ -617,3 +627,178 @@ def test_silver_reads_tourist_bronze_and_writes_tourist_silver_only(template):
     assert any(r.endswith(f'/{SILVER_PREFIX}/tourist/*"]]}}') for r in writes)
     for resource in reads + writes:
         assert not resource.endswith((f'/{BRONZE_PREFIX}/*"]]}}', f'/{SILVER_PREFIX}/*"]]}}'))
+
+
+# --- Gold transform Lambda (DP-8) ---
+
+# Exactly the Glue calls awswrangler makes for an unpartitioned to_parquet(mode="overwrite") on a
+# first run (GetTable, CreateTable) and a rerun (+ UpdateTable, GetPartitions), traced with moto.
+GOLD_GLUE_ACTIONS = {"glue:GetTable", "glue:CreateTable", "glue:UpdateTable", "glue:GetPartitions"}
+GOLD_OBJECTS = f'/{GOLD_PREFIX}/{GOLD_TABLE}/*"]]}}'
+
+
+def _gold_function(template: assertions.Template) -> dict:
+    return _exported_function(template, "GoldTransformFunctionName")
+
+
+def _gold_statements(template: assertions.Template) -> list[dict]:
+    return _role_statements(template, _gold_function(template))
+
+
+def _gold_actions(template: assertions.Template) -> set[str]:
+    return {a for s in _gold_statements(template) for a in _as_list(s["Action"])}
+
+
+def test_gold_config_constants():
+    assert GOLD_PREFIX == "gold"
+    assert GOLD_PREFIX in MEDALLION_LAYERS
+    # The ticket's contract for DP-13: dp_<name>.city_daily, one row per city and local day.
+    assert GOLD_DATABASE == "dp_nikola"
+    assert GOLD_TABLE == "city_daily"
+    assert (GOLD_CITY, GOLD_COUNTRY) == ("Lviv", "Ukraine")
+    assert (GOLD_DATE_FROM, GOLD_DATE_TO) == ("2022-03-30", "2022-05-16")
+    # Derived from the location, so the two can never disagree.
+    assert GOLD_STATION_ID == "1979"
+    assert CITY_LOCATION.startswith(f"{GOLD_STATION_ID} - ")
+
+
+def test_gold_glue_database_is_created_in_own_account(template):
+    template.has_resource_properties(
+        "AWS::Glue::Database",
+        {"CatalogId": {"Ref": "AWS::AccountId"}, "DatabaseInput": {"Name": GOLD_DATABASE}},
+    )
+    names = [
+        db["Properties"]["DatabaseInput"]["Name"]
+        for db in template.find_resources("AWS::Glue::Database").values()
+    ]
+    assert sorted(names) == sorted([GLUE_DATABASE, GOLD_DATABASE])
+
+
+def test_gold_function_runtime_limits_and_layer(template):
+    props = _gold_function(template)["Properties"]
+    assert props["Runtime"] == "python3.12"
+    assert props["Handler"] == "handler.handler"
+    assert props["Timeout"] == 120
+    assert props["MemorySize"] == 512
+    assert props.get("Architectures", ["x86_64"]) == ["x86_64"]
+    assert props["Layers"] == [AWS_SDK_PANDAS_LAYER_ARN]
+
+
+def test_gold_asset_contains_only_our_code():
+    files = sorted(
+        p.relative_to(GOLD_TRANSFORM_CODE).as_posix()
+        for p in GOLD_TRANSFORM_CODE.rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts
+    )
+    assert files == ["__init__.py", "city_daily.py", "handler.py"]
+
+
+def test_gold_function_gets_config_from_environment(template):
+    variables = _gold_function(template)["Properties"]["Environment"]["Variables"]
+    assert variables == {
+        "DATA_LAKE_BUCKET": {"Ref": _template_bucket_id(template)},
+        "SILVER_PREFIX": SILVER_PREFIX,
+        "GOLD_PREFIX": GOLD_PREFIX,
+        "GLUE_DATABASE": GOLD_DATABASE,
+        "GOLD_TABLE": GOLD_TABLE,
+        "CITY_LOCATION": CITY_LOCATION,
+        "CITY": GOLD_CITY,
+        "COUNTRY": GOLD_COUNTRY,
+        "STATION_ID": GOLD_STATION_ID,
+        "DATE_FROM": GOLD_DATE_FROM,
+        "DATE_TO": GOLD_DATE_TO,
+    }
+
+
+def test_gold_function_has_short_lived_log_group(template):
+    log_group_ref = _gold_function(template)["Properties"]["LoggingConfig"]["LogGroup"]["Ref"]
+    log_group = template.find_resources("AWS::Logs::LogGroup")[log_group_ref]
+    assert log_group["Properties"]["RetentionInDays"] == 7
+    assert log_group["DeletionPolicy"] == "Delete"
+
+
+def test_gold_runs_never_overlap(template):
+    # mode="overwrite" deletes and rewrites gold/city_daily/; two runs at once would race.
+    assert _gold_function(template)["Properties"]["ReservedConcurrentExecutions"] == 1
+
+
+def test_gold_uses_only_s3_and_glue(template):
+    services = {a.split(":")[0] for a in _gold_actions(template)}
+    assert services == {"s3", "glue"}
+
+
+def test_gold_reads_only_the_silver_tables(template):
+    reads = _s3_object_resources(_gold_statements(template), "s3:GetObject")
+    silver = {f'/{SILVER_PREFIX}/{d}/*"]]}}' for d in SILVER_DATASETS}
+    assert reads
+    assert all(any(r.endswith(p) for p in silver) for r in reads)
+    assert all(any(r.endswith(p) for r in reads) for p in silver)
+    for resource in reads:
+        assert f"/{BRONZE_PREFIX}/" not in resource
+
+
+def test_gold_writes_and_deletes_only_its_table_with_plain_actions(template):
+    for action in ("s3:PutObject", "s3:DeleteObject"):
+        resources = _s3_object_resources(_gold_statements(template), action)
+        assert resources, action
+        assert all(r.endswith(GOLD_OBJECTS) for r in resources), action
+    gold_statements = [
+        s
+        for s in _gold_statements(template)
+        if any(r.endswith(GOLD_OBJECTS) for r in _resources(s))
+    ]
+    actions = {a for s in gold_statements for a in _as_list(s["Action"])}
+    # Versioned bucket: no DeleteObjectVersion; no Put* legal hold/retention/tagging.
+    assert actions == {"s3:PutObject", "s3:DeleteObject"}
+
+
+def test_gold_never_touches_the_source_bucket(template):
+    for statement in _gold_statements(template):
+        for resource in _resources(statement):
+            assert SOURCE_BUCKET_NAME not in resource
+
+
+def test_gold_glue_actions_are_exact_and_scoped_to_its_database(template):
+    glue_statements = [
+        s
+        for s in _gold_statements(template)
+        if any(a.startswith("glue:") for a in _as_list(s["Action"]))
+    ]
+    actions = {a for s in glue_statements for a in _as_list(s["Action"])}
+    assert actions == GOLD_GLUE_ACTIONS
+    resources = [r.rstrip("]}") for s in glue_statements for r in _resources(s)]
+    suffixes = (':catalog"', f':database/{GOLD_DATABASE}"', f':table/{GOLD_DATABASE}/*"')
+    assert all(r.endswith(suffixes) for r in resources)
+    assert len(resources) == 3
+    # Never the silver database: gold reads silver from S3, not through Glue.
+    assert not any(GLUE_DATABASE in r for r in resources)
+
+
+def test_gold_glue_arns_do_not_embed_the_account_id():
+    fake_account = "111122223333"
+    stack = DataLakeStack(
+        cdk.App(), STACK_NAME, env=cdk.Environment(account=fake_account, region="eu-north-1")
+    )
+    env_template = assertions.Template.from_stack(stack)
+    glue_resources = [
+        r
+        for s in _gold_statements(env_template)
+        if any(a.startswith("glue:") for a in _as_list(s["Action"]))
+        for r in _resources(s)
+    ]
+    assert glue_resources
+    for resource in glue_resources:
+        assert fake_account not in resource
+        assert '{"Ref": "AWS::AccountId"}' in resource
+
+
+def test_gold_function_name_is_exported(template):
+    assert len(template.find_outputs("GoldTransformFunctionName")) == 1
+
+
+def test_silver_function_cannot_touch_gold(template):
+    # The silver role stays as in DP-7: no gold prefix, no gold database.
+    for statement in _silver_statements(template):
+        for resource in _resources(statement):
+            assert f"/{GOLD_PREFIX}/" not in resource
+            assert GOLD_DATABASE not in resource
