@@ -1,4 +1,19 @@
-# DP-7 todo (details in `tasks/plan.md`)
+# DP-8 todo (details in `tasks/plan.md`)
+
+- [x] 0. Check in the shared account that the Glue database `dp_nikola` is free — free (2026-11-26)
+- [ ] 1. `daily_pollution` / `daily_weather` — red → green
+- [ ] 2. `daily_tourists` / `build_city_daily` — red → green
+- [ ] Checkpoint A: suite green, 48 rows from the real silver shown to the user
+- [ ] 3. Gold handler (moto S3 + Glue) — red → green
+- [ ] 4. CDK: Glue DB `dp_nikola`, gold Lambda, IAM — red → green
+- [ ] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user
+- [ ] 5. `cdk diff` → deploy → invoke → Athena checks (with confirmation)
+- [ ] 6. Docs in English (`CLAUDE.md`, `docs/data-profile.md`, `tasks/DP-8.md`)
+- [ ] 7. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer
+
+---
+
+# DP-7 todo (archive)
 
 - [x] 1. `quality.py` — red → green (`DP-7: Add shared data quality checks`)
 - [x] 2. Bad-row tests for pollution, weather and tourist — written first, shown red (committed with 3 and 4)

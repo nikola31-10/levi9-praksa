@@ -1,127 +1,148 @@
-# DP-7 plan: Silver tourist table and data quality checks
+# DP-8 plan: Gold table `city_daily`
 
-Source spec: `tasks/DP-7.md` (decisions 1–8 to be confirmed by the user). Task list: `tasks/todo.md`.
-The DP-6 plan is in git history (`git show 3e52eb7:tasks/plan.md`).
+Source spec: `tasks/DP-8.md` (gold schema = contract for DP-13). Task list: `tasks/todo.md`.
+The DP-7 plan is in git history (`git show e74d584:tasks/plan.md`).
 
 ## Overview
 
-Extend the existing `SilverTransformFunction` so that one invoke rebuilds three silver tables:
-`pollution` and `weather` (DP-6) and the new `tourist` (one row = city + day, from
-`bronze/tourist/YYYY-MM-DD.json`). Every table goes through the same kind of quality checks — empty values,
-values that make no sense, duplicates. Bad rows are dropped and counted instead of failing the run, and one
-structured log line per dataset reports rows in / out / dropped by reason.
+A new Lambda `GoldTransformFunction` reads the three silver tables, aggregates pollution and weather per Lviv
+local day separately, joins them on `date`, left-joins the Lviv tourist count, computes the metrics and writes
+`gold/city_daily/` (one Parquet dataset, no partitions, `mode="overwrite"`) registered as
+`dp_nikola.city_daily` with the exact 15-column contract. Expected result: 48 rows, one per date
+2022-03-30 – 2022-05-16.
 
 ## Dependency graph
 
 ```
-quality.py (pure, shared)                        ← unit tests, red → green
-  QualityReport · drop_invalid(df, checks) · empty / non-numeric / out-of-range masks
+city_daily.py (pure, pandas only)                 ← unit tests, red → green
+  daily_pollution · daily_weather · daily_tourists · build_city_daily · GOLD_SCHEMA (names/order/types)
         │
-        ├── bad-row tests for pollution, weather, tourist  ← written first, shown red
-        │
-        ├── transforms.py (pollution, weather)   ← to_silver returns (table, report)
-        │     contract check (raise) → empty → non-numeric → cast → range → dedup (counted) → time
-        │
-        ├── tourist.py (pure)                    ← parse_tourist_file + tourist_to_silver
-        │
-        └── handler.py (I/O)                     ← moto S3 + Glue, caplog
-              tourist JSON reader, rejected files, zero-rows guard, JSON log line, summary
+        └── handler.py (I/O)                      ← moto S3 + Glue
+              wr.s3.read_parquet(silver/<dataset>/) → build_city_daily → wr.s3.to_parquet(gold, dtype=GOLD_SCHEMA)
                     │
-                    └── data_lake_stack.py       ← CDK assertions: DATASETS + IAM for tourist
+                    └── data_lake_stack.py        ← CDK assertions: Glue DB dp_nikola, Lambda, IAM
                           │
                           └── cdk diff → deploy (confirm) → invoke → Athena → docs → review → PR
 ```
 
 ## Architecture decisions
 
-- **`quality.py`** (pure, pandas only):
-  - `QualityReport` (frozen dataclass): `rows_in`, `rows_out`, `dropped: dict[str, int]`, property
-    `rows_dropped`, `as_dict()`; invariant `rows_in == rows_out + rows_dropped` checked in `__post_init__`.
-  - Row masks (return a boolean Series, `True` = bad): `empty_values(raw, columns)` (missing after concat,
-    blank text, or the `"None"` marker), `non_numeric(raw, columns, integer=...)` (text that does not parse,
-    or is not a whole number for int columns; `"nan"`/`"inf"` count as non-numeric), `out_of_range(df, ranges)`.
-  - `drop_invalid(df, checks: list[tuple[reason, mask_fn]]) -> (clean_df, dict[reason, count])`: checks run in
-    order on the rows still left, so each dropped row is counted under exactly one (first) reason.
-- **`transforms.py`:** the schema tuples get a nullable flag (only `pm1_0`) and range rules next to them.
-  `_cast` keeps raising for contract problems (unknown/fully missing column) but no longer sees bad values
-  (they are removed before it); a value it cannot convert is now a bug, so it still raises.
-  `to_silver(raw, dataset) -> tuple[DataFrame, QualityReport]` — the duplicates removed by
-  `keep_latest_delivery` are counted as `duplicate`. The `"None"` → null fix is limited to `pm1_0`.
-- **`tourist.py`:**
-  - `parse_tourist_file(key, body: bytes) -> DataFrame` — one row per `info[]` element with raw values
-    (`city`, `estimated_no_people`, `for_date`, `file_date` from the key). Raises `ValueError` for a file that
-    is not the expected JSON shape (the handler counts it as rejected).
-  - `tourist_to_silver(raw) -> tuple[DataFrame, QualityReport]` — strip city names; drop `empty`, `invalid`
-    (count not an int / bool / < 0, `for_date` not a date or ≠ `file_date`); duplicates: identical rows
-    collapse to one (counted `duplicate`), conflicting counts for one `(city, date)` drop all of them
-    (`conflicting_duplicate`). Output `city`, `estimated_no_people` (int64), `date`, sorted by date, city.
-- **`handler.py`:** `DATASETS` dispatches to a reader per source (CSV for pollution/weather, JSON for
-  tourist, both with the 64 KiB cap). After the transform: if `rows_out == 0` raise before writing. Logs one
-  line `json.dumps({"event": "silver_quality", "dataset", "files", "files_rejected", "rows_in", "rows_out",
-  "rows_dropped", "dropped"})` and returns the same dict (plus `partitions`). Rejected file keys are logged
-  at WARNING (keys only, no contents).
-- **CDK:** `SILVER_DATASETS = ("pollution", "weather", "tourist")` — the existing loops then grant read on
-  `bronze/tourist/*` and put/delete on `silver/tourist/*`; Glue statement unchanged (already scoped to
-  `nikola_lviv/*`). No new resources, so `cdk diff` should show only the Lambda env var and the IAM policy.
-- **Existing DP-6 tests that change meaning** (behavior change, not weakening): `test_cast_rejects_non_numeric_value`,
-  `test_cast_rejects_empty_or_nan_text_in_numeric_column`, `test_cast_rejects_empty_text_column`,
-  `test_cast_rejects_column_missing_in_only_some_files` become "row is dropped and counted under `<reason>`"
-  tests at the `to_silver` level. The unknown/missing-column tests stay as they are.
+- **Glue database `dp_nikola`, created by our stack** (`glue.CfnDatabase`, like `nikola_lviv`), so
+  `cdk destroy` removes it. Silver stays in `nikola_lviv`; only the gold table lives in `dp_nikola` (the name
+  the ticket and DP-13 use). Checked 2026-11-26: `dp_nikola` does not exist; other interns already use the same
+  `dp_<name>` pattern (`dp_filip`, `dp_katarina`, `dp_mateja`), so the name is ours and follows the convention.
+- **Silver is read straight from S3**: `wr.s3.read_parquet("s3://<bucket>/silver/<dataset>/", dataset=True,
+  columns=[...])`. No Glue/Athena call for reading → the gold Lambda needs no Glue rights on `nikola_lviv`
+  and no Athena workgroup/result bucket; the partition `date` comes back as text and is parsed to a date.
+- **Separate Lambda** (`src/gold_transform/`, same pandas layer `AWSSDKPandas-Python312:32`), not a fourth
+  dataset in the silver Lambda: different inputs/outputs and IAM, and it runs after silver (manual invoke for
+  now; orchestration is a later ticket).
+- **`city_daily.py` (pure):**
+  - `GOLD_SCHEMA`: ordered dict `column → Glue type` (the contract); `GOLD_COLUMNS = list(GOLD_SCHEMA)`.
+  - `daily_pollution(pollution) -> [date, pm25_avg, pm10_avg, pm25_max, hours_measured]`:
+    `mean`/`max` skip nulls; `hours_measured = nunique(time_nano)`.
+  - `daily_weather(weather) -> [date, temperature_avg, humidity_avg, wind_speed_avg]` from `temperature`,
+    `humidity` (bigint → double), `wind_speed_kmh`.
+  - `daily_tourists(tourist, city) -> [date, tourists]`: rows where `NFC(city) == NFC("Lviv")`.
+  - `build_city_daily(pollution, weather, tourist, *, city, country, station_id, date_from, date_to)`:
+    date spine `date_from..date_to` ← left join pollution daily ← left join weather daily ← left join
+    tourists; `pm25_above_who = pm25_avg > 15` (null if `pm25_avg` is null), `is_complete_day =
+    hours_measured >= 20`, `exposure_index = tourists * pm25_avg` (null if either is null); `city` NFC;
+    columns in contract order, nullable dtypes (`Int64`, `boolean`, `Float64`→`float64` with NaN).
+    No rounding.
+  - **"Each measurement once":** silver already deduplicates (weather keeps the latest delivery), so gold does
+    not deduplicate again; a duplicate `time_nano` (or a duplicate tourist `(city, date)`) in silver is a
+    broken contract → `ValueError`, nothing written.
+- **`handler.py` (I/O):** config from env (`DATA_LAKE_BUCKET`, `SILVER_PREFIX`, `GOLD_PREFIX`,
+  `GLUE_DATABASE=dp_nikola`, `GOLD_TABLE=city_daily`, `CITY=Lviv`, `COUNTRY=Ukraine`, `STATION_ID=1979`,
+  `CITY_LOCATION`, `DATE_FROM=2022-03-30`, `DATE_TO=2022-05-16`). Fails before writing if a silver table is
+  empty in the range or contains a `location` other than `CITY_LOCATION`. Writes
+  `wr.s3.to_parquet(df, "s3://<bucket>/gold/city_daily/", dataset=True, mode="overwrite",
+  database="dp_nikola", table="city_daily", dtype=GOLD_SCHEMA)` (no `partition_cols`). Logs one JSON line
+  `{"event": "gold_summary", "rows": 48, "complete_days": .., "days_without_tourists": .., ...}` (counts only)
+  and returns it.
+- **CDK:** `GoldTransformFunction` (pandas layer, 512 MB, 2 min, reserved concurrency 1, own log group with
+  1-week retention). IAM least privilege: `grant_read` on `silver/{pollution,weather,tourist}/*`;
+  plain `s3:PutObject`/`s3:DeleteObject` on `gold/city_daily/*`; Glue `GetTable`/`CreateTable`/`UpdateTable`
+  (plus whatever awswrangler proves to need for an unpartitioned overwrite — checked in moto and on the first
+  real run) only on `catalog`, `database/dp_nikola`, `table/dp_nikola/*`. Output `GoldTransformFunctionName`.
+  `station_id` is derived from `CITY_LOCATION` (`"1979 - ..."` → `1979`) in one place.
+- **Tooling:** `pyproject.toml` adds `src/gold_transform` to the pytest path and `gold_transform`,
+  `city_daily` to ruff's first-party list (in Lambda the handler imports `city_daily` as a sibling).
 
 ## Task list
 
-### Phase 1: Pure logic
+### Phase 1: Pure logic (TDD)
 
-- [ ] **Task 1 — `quality.py`** (S): `QualityReport` + masks + `drop_invalid`, red → green.
-  Accept: each mask tested with a good and a bad value; one reason per dropped row; invariant enforced; input not mutated.
-  Verify: `pytest tests/test_quality.py`. Files: `src/silver_transform/quality.py`, `tests/test_quality.py`, `pyproject.toml` (isort).
-- [ ] **Task 2 — bad-row tests for all three sources first** (S): tests with deliberately bad rows —
-  pollution (negative `pm2_5`, empty `location_name`, `"None"` in `pm2_5`), weather (`humidity` 140,
-  non-numeric temperature, `"None"` temperature, missing column in one file), tourist (negative count, empty
-  name, `"12.5"`/bool count, `for_date` ≠ file date, conflicting duplicate city). Run and show them **red**.
-  Files: `tests/test_silver_transforms.py`, `tests/test_tourist.py`.
-- [ ] **Task 3 — pollution/weather checks** (M): wire `quality` into `to_silver`, count duplicates, restrict
-  `"None"` to `pm1_0`, update the 4 DP-6 tests listed above → Task 2 pollution/weather tests **green**.
-  Verify: `pytest tests/test_silver_transforms.py`. Files: `transforms.py`, `tests/test_silver_transforms.py`.
-- [ ] **Task 4 — `tourist.py`** (M): `parse_tourist_file` + `tourist_to_silver` → Task 2 tourist tests **green**
-  plus a happy-path test (5 cities → 5 rows, `Iași` intact, types). Files: `src/silver_transform/tourist.py`, `tests/test_tourist.py`.
+**Task 1: Daily pollution and weather aggregates** — S
+- Acceptance: `daily_pollution` gives mean/max of `pm2_5`, mean of `pm10`, `hours_measured` = unique
+  `time_nano` per date; nulls skipped; a date with only null PM values → null averages but counted hours;
+  `daily_weather` gives the three averages; a duplicate `time_nano` raises.
+- Verify: `pytest tests/test_city_daily.py` (red first, then green).
+- Files: `src/gold_transform/city_daily.py`, `tests/test_city_daily.py`, `pyproject.toml`.
+
+**Task 2: Tourist join and `build_city_daily`** — S
+- Acceptance: exactly one row per date in the range (dates outside are dropped, missing dates exist with
+  nulls / `hours_measured = 0`); tourist matched by NFC city name, missing → `tourists` and `exposure_index`
+  null; `pm25_above_who` boundary (`15.0` → false, `15.01` → true); `is_complete_day` boundary (19 / 20);
+  columns and order = `GOLD_SCHEMA`; no rounding (`28.43` stays `28.43`).
+- Verify: `pytest tests/test_city_daily.py`.
+- Files: same as Task 1.
 
 ### Checkpoint A
-- [ ] `pytest`, `ruff check`, `ruff format --check` green; sample output (report dicts) shown to the user.
+- [ ] Suite green; `build_city_daily` run locally on the real silver tables (read-only, `AWS_PROFILE=nikola`)
+      and the 48 rows shown to the user.
 
 ### Phase 2: Lambda and infrastructure
 
-- [ ] **Task 5 — handler** (M): tourist reader, rejected-file handling, zero-rows guard, JSON log line,
-  summary; moto integration test with one bad row per source asserting the summary and the log line
-  (`caplog`), plus tourist Glue table with a `date` partition. Red → green.
-  Files: `handler.py`, `tests/test_silver_handler.py`.
-- [ ] **Task 6 — CDK** (S): `SILVER_DATASETS` + tests for `DATASETS` env and tourist read/write paths. Red → green.
-  Files: `infra/infra/data_lake_stack.py`, `infra/tests/unit/test_data_lake_stack.py`.
+**Task 3: Gold handler** — M
+- Acceptance (moto S3 + Glue): silver written with `wr.s3.to_parquet` as in DP-6/7 is read back; gold lands
+  in `gold/city_daily/` without partition folders; Glue table `dp_nikola.city_daily` has the 15 columns in
+  order with the contract types; a rerun overwrites (same row count); empty silver / foreign `location` →
+  error and nothing written; the `gold_summary` log line has counts only.
+- Verify: `pytest tests/test_gold_handler.py`.
+- Files: `src/gold_transform/handler.py`, `src/gold_transform/__init__.py`, `tests/test_gold_handler.py`.
+
+**Task 4: CDK — Glue DB `dp_nikola`, gold Lambda, IAM** — M
+- Acceptance (CDK assertions): `AWS::Glue::Database` `dp_nikola`; Lambda with the pandas layer, env vars,
+  reserved concurrency 1; IAM: read only `silver/{pollution,weather,tourist}/*`, put/delete only
+  `gold/city_daily/*`, explicit Glue actions only on `dp_nikola` (no `glue:*`, no account ID in the template).
+- Verify: `pytest infra/tests/unit/test_data_lake_stack.py`; `cdk synth`.
+- Files: `infra/infra/data_lake_stack.py`, `infra/tests/unit/test_data_lake_stack.py`.
 
 ### Checkpoint B
-- [ ] `cdk synth` OK; `security-and-hardening` pass (JSON parsing of bronze, log content, IAM); review with the user.
+- [ ] `ruff check`, `ruff format --check`, `pytest`, `cdk synth` green; `security-and-hardening` pass;
+      review with the user.
 
-### Phase 3: Deploy, verify, document
+### Phase 3: Deploy, verify, document, ship
 
-- [ ] **Task 7 — deploy** (with confirmation): `cdk diff` (only our Lambda env + policy) → `cdk deploy` →
-  invoke → CloudWatch log lines → Athena: `tourist` 240 rows, 48 dates, `count(DISTINCT city, date) = 240`;
-  pollution/weather still 1031 with `dropped = {"duplicate": 1028/1029}`.
-- [ ] **Task 8 — docs** (in English): `docs/data-profile.md` §6 (tourist schema, quality rules, log format,
-  real counts), `CLAUDE.md` structure section, `tasks/DP-7.md` result.
-- [ ] **Task 9 — review + PR**: `/agent-skills:review` with security pass, report for the PR comment, push,
-  PR to `develop` with the control-question answer (no merge without mentor approval).
+**Task 5: Deploy and verify in AWS** (each AWS step with confirmation)
+- `cdk diff` (only our resources: new Glue DB, Lambda, role, log group) → `cdk deploy` → invoke →
+  Athena `SELECT * FROM dp_nikola.city_daily ORDER BY date` = 48 rows / 48 distinct dates;
+  `SHOW COLUMNS` / Glue `get-table` = contract; spot-check one day by hand against silver
+  (e.g. `avg(pm2_5)`, `count(DISTINCT time_nano)`, `avg(temperature)` for 2022-04-20).
+
+**Task 6: Docs** — `docs/data-profile.md` §8 Gold (schema, rules, results), `CLAUDE.md` (structure, commands,
+Glue databases), tick `tasks/DP-8.md`.
+
+**Task 7: Review and PR** — `/agent-skills:review` with a security pass (report for the PR comment), push,
+PR to `develop` with the control-question answer; no merge until the mentor approves.
 
 ## Risks and mitigations
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Dropping instead of failing hides a broken source (e.g. every row dropped) | High | Zero-rows guard fails the run; per-reason counts in the log make a spike visible; contract changes still fail |
-| `"None"` restricted to `pm1_0` drops rows that used to pass | Low | Profiling shows `"None"` only in `pm10Atmo`; the Task 7 counts confirm nothing else is dropped |
-| Range limits too tight drop real data | Med | Limits are physical (world records), not Lviv-typical; Task 7 expects only duplicates dropped |
-| JSON from bronze is untrusted (huge/odd files) | Low | 64 KiB cap before reading, strict shape check, bool/float counts rejected |
-| Counting duplicates changes the meaning of `rows_in` for pollution/weather (2059 in, 1031 out) | Low | Documented; `dropped.duplicate` makes it explicit |
+| `dp_nikola` already exists in the shared catalog (another intern / mentor) | High | Check with `aws glue get-database` before Task 4; if it exists, stop and ask instead of importing/overwriting it |
+| awswrangler needs Glue actions beyond `GetTable/CreateTable/UpdateTable` for an unpartitioned overwrite | Med | Check the calls in moto during Task 3; first real run shows any `AccessDenied` (then add only that action) |
+| Floating-point means: pandas `mean` vs Athena `avg` may differ in the last digit (e.g. `28.430000000000003`) | Low | No rounding by contract; document it; DP-13 comparisons should use a tolerance |
+| Partition `date` read back as string/categorical from silver | Low | Parse explicitly to `date`; covered by the handler test |
+| Gold runs before silver is rebuilt (stale input) | Low | Manual order documented (silver → gold); orchestration is a later ticket |
 
-## Open questions (for the user)
+## Decisions (confirmed by the user, 2026-11-26)
 
-- Confirm decisions 1–8 in `tasks/DP-7.md`, especially: zero visitors allowed (only negatives dropped);
-  conflicting tourist duplicates dropped entirely; tourist keeps all 5 cities; same Lambda for all three tables.
+1. **Glue database:** our stack creates `dp_nikola` for the gold table only; silver stays in `nikola_lviv`
+   and is read straight from S3.
+2. **Days without any data:** a date spine of the 48 dates guarantees exactly one row per date
+   (`hours_measured = 0`, nulls elsewhere if a day had no data).
+3. **`pm25_above_who`** is NULL when `pm25_avg` is NULL.
+4. **Duplicates in silver** (`time_nano`, or tourist `(city, date)`) stop the gold run before anything is written.
