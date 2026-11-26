@@ -1,0 +1,106 @@
+# DP-8: Gold table `city_daily`
+
+**Role:** Data Engineer
+**Branch:** `feature/DP-8-gold` (from `develop`)
+**Depends on:** DP-6 and DP-7 (silver `pollution`, `weather`, `tourist` in `nikola_lviv`, 48 dates each)
+
+## Goal
+
+Combine all sources into one table ready for analysis: one row = one city, one day.
+
+## What to do
+
+- The gold table schema and the metric definitions are below, under **Gold schema**. Follow them exactly
+  (column names, order and types), because in DP-13 the tables of all cities will be combined.
+- Build a Lambda that combines the silver pollution, weather and tourist data by city and date.
+- Compute the metrics and save the table in `gold/` with `wr.s3.to_parquet`, as in DP-6. This puts the table
+  in the Glue catalog right away.
+- In Athena run `SELECT * FROM dp_nikola.city_daily ORDER BY date` and check: **48 rows, one per date**.
+- Open a PR, move the card to the Code review list and tell the mentor. The PR is merged only after the
+  mentor approves.
+
+## Gold schema (contract for DP-13)
+
+Table **`city_daily`** in the Glue database **`dp_nikola`**, Parquet in `s3://<our bucket>/gold/city_daily/`,
+**no partitions**, written with `mode="overwrite"`. One row = one city and one **local** day. The columns
+come in exactly this order, with these names and types (set through `dtype` in `wr.s3.to_parquet`):
+
+| # | Column | Type | Definition |
+|---|---|---|---|
+| 1 | `city` | string | city name as in the Tourist API (`Beograd`, `Novi Sad`, `Iași`, `Kyiv`, `Lviv`), in **NFC** form |
+| 2 | `country` | string | `Serbia`, `Romania` or `Ukraine` |
+| 3 | `station_id` | bigint | station ID |
+| 4 | `date` | date | local date of the city |
+| 5 | `pm25_avg` | double | mean of the hourly `measurement_pm25Atmo` values, µg/m³ |
+| 6 | `pm10_avg` | double | mean of the hourly `measurement_pm100Atmo` values (that is PM10; `measurement_pm10Atmo` is PM1.0 and is empty) |
+| 7 | `pm25_max` | double | highest hourly PM2.5 value of the day |
+| 8 | `pm25_above_who` | boolean | `pm25_avg > 15` (WHO 2021 daily guideline) |
+| 9 | `temperature_avg` | double | °C |
+| 10 | `humidity_avg` | double | % |
+| 11 | `wind_speed_avg` | double | km/h, as in the silver layer |
+| 12 | `hours_measured` | bigint | number of unique hourly pollution measurements that day |
+| 13 | `is_complete_day` | boolean | `hours_measured >= 20` |
+| 14 | `tourists` | bigint | `estimated_no_people` from the tourist data, NULL if there is none |
+| 15 | `exposure_index` | double | `tourists × pm25_avg`, NULL if either of them is NULL |
+
+**Our values:** `city = 'Lviv'`, `country = 'Ukraine'`, `station_id = 1979`, time zone `Europe/Kyiv`,
+Glue database `dp_nikola`.
+
+## Calculation rules (the same numbers for everyone are a condition for DP-13)
+
+- **Local day:** convert the measurement time in UTC to the city's time zone, then take the date.
+  Beograd and Novi Sad: `Europe/Belgrade`; Iași: `Europe/Bucharest`; Kyiv and Lviv: `Europe/Kyiv`.
+- **Every measurement counts once before averaging.** Weather can have several rows for the same time with
+  different values; keep the last one written. If silver already does this, do not do it again.
+- **Aggregate pollution and weather per day separately, then join them on date.** Add tourist by city and
+  date so that the row exists even when there is no tourist data.
+- **Only dates from 2022-03-30 to 2022-05-16**, i.e. 48 rows.
+- **Incomplete days stay in the table;** `is_complete_day` tells the analyst whether to use them.
+- **Averages skip empty values. No rounding in the gold layer.**
+
+## Glossary
+
+- **Gold layer:** data ready for use: joined, computed and easy to query.
+- **Schema:** the list of a table's columns and their types.
+- **Metric:** a number that measures something, e.g. average pollution per day.
+- **Join:** connecting two tables on a common column.
+- **Glue catalog:** the list of tables that tells Athena where the files are and which columns they have.
+
+## Known facts (checked before the plan)
+
+- Silver (DP-6/DP-7, `docs/data-profile.md` §6): `nikola_lviv.pollution` and `nikola_lviv.weather` have 1031
+  rows each (one per hour, already deduplicated — weather keeps the latest delivery), partition `date` =
+  **Lviv local date** (`Europe/Kyiv`), 48 dates `2022-03-30` – `2022-05-16`. `nikola_lviv.tourist` has 240 rows
+  (5 cities × 48 dates). Silver column names: `pm2_5` (= `measurement_pm25Atmo`), `pm10`
+  (= `measurement_pm100Atmo`), `temperature`, `humidity` (bigint), `wind_speed_kmh`, `time_nano`, `location`.
+- Pollution is constant (`pm2_5 = 28.43`, `pm10 = 40.4` in every row), so `pm25_avg = pm25_max = 28.43` and
+  `pm25_above_who` is true every day (`docs/data-profile.md` §4.1).
+- A full day has 22 hourly measurements; the first and last days (2022-03-30, 2022-05-16) are incomplete, and
+  2022-04-20 misses one hour.
+
+## Git and skills
+
+- Branch `feature/DP-8-gold`; commit messages in English, starting with `DP-8:` (e.g. `DP-8: Add gold table`).
+- PR to `develop`; it is not merged until the mentor approves.
+- Cycle: `tasks/DP-8.md` → `/plan` → plan review → `/build` step by step (red → green for the metrics)
+  → `security-and-hardening` pass → `/agent-skills:review` (report ready to post as a PR comment) → PR.
+  On any unexpected error: `debugging-and-error-recovery`.
+- `cdk deploy` only with explicit confirmation, after `cdk diff` (stop on `[-]`/`[~]` of resources that are not ours).
+- The PR description includes the answer to the control question.
+
+**Control question:** What does one row of the gold table represent?
+
+## Acceptance criteria
+
+- [ ] A Lambda builds `gold/city_daily/` from silver pollution, weather and tourist with
+      `wr.s3.to_parquet(dataset=True, mode="overwrite", database="dp_nikola", table="city_daily", dtype=...)`,
+      no partitions.
+- [ ] The Glue table `dp_nikola.city_daily` has exactly the 15 columns of the gold schema, in that order, with
+      those types.
+- [ ] The metrics follow the calculation rules (local day, each measurement once, separate daily aggregation,
+      tourist left join, 2022-03-30 – 2022-05-16 only, incomplete days kept, nulls skipped, no rounding);
+      unit tests cover every metric and the null cases.
+- [ ] Athena: `SELECT * FROM dp_nikola.city_daily ORDER BY date` returns 48 rows, one per date.
+- [ ] Least-privilege IAM for the gold Lambda; `cdk diff` touches only our resources.
+- [ ] `ruff check`, `ruff format --check` and `pytest` pass.
+- [ ] Commit messages are `DP-8: ...`; the PR to `develop` is open with the review report and the control-question answer.

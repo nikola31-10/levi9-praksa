@@ -10,7 +10,7 @@
 - [x] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user (approved)
 - [x] 7. `cdk diff` → deploy → invoke → CloudWatch + Athena checks (with confirmation) — all as expected
 - [x] 8. Docs in English (`DP-7: Update docs after silver tourist and quality checks`)
-- [x] 9. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer — review fixes committed, branch pushed; PR opened by the user
+- [x] 9. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer — review fixes committed, branch pushed; PR #6 merged
 
 ---
 
