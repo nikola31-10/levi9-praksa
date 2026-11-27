@@ -28,7 +28,7 @@ silver and gold schemas, proposed JOIN). The spec of the current task is in `tas
   - `bronze_ingest/handler.py` — Lambda that copies the Lviv `pollution/` and `weather/` files to
     `bronze/<folder>/<location>/<DD-MM-YYYY>/<file>` and skips existing ones (config via env variables);
   - `bronze_tourist/handler.py` — Lambda that, for the event `{"date": "YYYY-MM-DD"}`, calls the Tourist API
-    (token from Secrets Manager, 4 attempts, no redirect following) and stores the raw response as
+    (token from Secrets Manager, 4 attempts with backoff) and stores the raw response as
     `bronze/tourist/YYYY-MM-DD.json`; an existing file is skipped unless `"overwrite": true`;
   - `backfill_tourist.py` — invokes the tourist Lambda for every date in `bronze/pollution/`
     (dry run by default, `--run` to execute);

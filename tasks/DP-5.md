@@ -88,3 +88,8 @@ svaki dan.
 - Lambda `BronzeTouristFunction` deploy-ovana u `NikolaDataLakeStack` (`eu-north-1`), poslednji redeploy posle
   code review ispravki; `bronze/tourist/` ima 48 fajlova (`2022-03-30` – `2022-05-16`), Lviv 18 412 – 43 348.
 - Detalji (security nalazi, review, mutation probe, rezultati deploy-a i backfill-a): `tasks/plan.md`.
+- Mentor review follow-up (after DP-8): removed defensive code for cases that cannot happen here, with its
+  tests — `_NoRedirect` (the API URL is our own fixed Lambda URL, so plain `urllib.request.urlopen` is used),
+  the `https://` check of `TOURIST_API_URL` (set by our stack), the 1 MiB response limit and the token
+  redaction in API error text. Kept: retry with backoff, 4xx not retried, truncated error text, response
+  validation, token never logged by us (botocore pinned to INFO).
