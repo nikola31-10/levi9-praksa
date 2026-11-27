@@ -20,6 +20,14 @@ measurements from S3 are combined with the Tourist estimation API through the me
 
 Before working with the data, read `docs/data-profile.md` (schemas, time zones, duplicates, gaps,
 silver and gold schemas, proposed JOIN). The spec of the current task is in `tasks/DP-<number>.md`.
+`README.md` describes the architecture, the daily schedule and how to deploy/run/destroy from zero;
+architecture decisions are in `docs/adr/` (`0001`: pandas in Lambda instead of Glue ETL).
+
+**Orchestration (DP-9):** three EventBridge rules in the stack start the pipeline every day, in **UTC**
+(`aws_events.Rule` has no time zone): 06:00 bronze ingest + bronze tourist, 06:30 silver, 07:00 gold. The
+steps are chained by time, not by success (all idempotent, 30-min gaps). Silver and gold drop events older
+than 25 min on both async hops (rule `RetryPolicy` + Lambda `EventInvokeConfig`), so a late retry never
+overlaps the next step.
 
 ## Structure
 
@@ -29,7 +37,13 @@ silver and gold schemas, proposed JOIN). The spec of the current task is in `tas
     `bronze/<folder>/<location>/<DD-MM-YYYY>/<file>` and skips existing ones (config via env variables);
   - `bronze_tourist/handler.py` — Lambda that, for the event `{"date": "YYYY-MM-DD"}`, calls the Tourist API
     (token from Secrets Manager, 4 attempts with backoff) and stores the raw response as
-    `bronze/tourist/YYYY-MM-DD.json`; an existing file is skipped unless `"overwrite": true`;
+    `bronze/tourist/YYYY-MM-DD.json`; an existing file is skipped unless `"overwrite": true`. **Any event
+    without a `date` key** (the EventBridge scheduled event, or `{}`) runs the **catch-up**: it lists the Lviv
+    day folders of `pollution/<location>/` in the **source** bucket (only `s3:ListBucket` with an `s3:prefix`
+    condition; not `bronze/pollution/`, which the ingest started at the same moment may not have filled yet)
+    and fetches every date without a bronze file (token read once, never overwrites; a failing date does not
+    stop the others, the run fails at the end listing them). `{"overwrite": true}` without a date is rejected;
+    a `date` key with a bad value (incl. `null`) still raises. Timeout 15 min;
   - `backfill_tourist.py` — invokes the tourist Lambda for every date in `bronze/pollution/`
     (dry run by default, `--run` to execute);
   - `silver_transform/` — Lambda that rebuilds `silver/pollution/`, `silver/weather/` and
@@ -53,14 +67,19 @@ silver and gold schemas, proposed JOIN). The spec of the current task is in `tas
     line (counts only) and writes one unpartitioned Parquet dataset with
     `wr.s3.to_parquet(dataset=True, mode="overwrite", database="dp_nikola", table="city_daily",
     dtype=GOLD_SCHEMA)`. Same pandas layer; `src/gold_transform` is on the pytest path as well.
-- `tests/` — tests for the code in `src/` (unit tests for pure functions, moto for S3/Secrets Manager/Glue).
+- `tests/` — tests for the code in `src/` (unit tests for pure functions, moto for S3/Secrets Manager/Glue);
+  `tests/conftest.py` has the `scheduled_event` fixture (what an EventBridge rule sends), used by the handler
+  tests of all four Lambdas.
 - `infra/` — CDK app: stack `NikolaDataLakeStack` (`infra/infra/data_lake_stack.py`) with the S3
   data lake bucket (`bronze/`, `silver/`, `gold/`), the Glue databases `nikola_lviv` (silver) and `dp_nikola`
-  (gold), and the bronze ingest, bronze tourist, silver transform and gold transform Lambdas; tests in `infra/tests/unit/`.
+  (gold), the bronze ingest, bronze tourist, silver transform and gold transform Lambdas, and the three daily
+  EventBridge rules (`BronzeSchedule`, `SilverSchedule`, `GoldSchedule`); tests in `infra/tests/unit/`.
 - `pyproject.toml` (root) — ruff and pytest configuration; a single `.venv/` in the repo root.
 - `infra/requirements-dev.txt` pins awswrangler/pandas/pyarrow/numpy to the versions inside the pandas
   layer; update both together.
-- `docs/` — data documentation; `tasks/` — task specs, `plan.md` and `todo.md` of the current ticket.
+- `README.md` — project overview, architecture, Mermaid data-flow diagram, deploy/run/destroy from zero.
+- `docs/` — data documentation (`data-profile.md`) and ADRs (`docs/adr/NNNN-title.md`); `tasks/` — task specs,
+  `plan.md` and `todo.md` of the current ticket.
 - `data/` — local cache of downloaded data, not in git.
 
 ## Commands
@@ -88,6 +107,7 @@ aws lambda invoke --function-name <BronzeIngestFunctionName> --cli-read-timeout 
 aws lambda invoke --function-name <BronzeTouristFunctionName> --cli-binary-format raw-in-base64-out --payload '{"date":"2022-04-01"}' out.json
 python src/backfill_tourist.py          # dry run: list of dates
 python src/backfill_tourist.py --run    # invokes the Lambda per date; existing files are skipped
+# Or the catch-up the schedule runs (every missing source date in one call): --payload '{}'
 # Silver: rebuild all three tables (~1.5 min, idempotent), then query them in Athena (database nikola_lviv);
 # Athena query results go to s3://<DataLakeBucketName>/athena-results/ (outside the medallion prefixes).
 # Quality counts: CloudWatch Logs Insights on SilverTransformLogs, filter event = "silver_quality"
@@ -95,6 +115,9 @@ aws lambda invoke --function-name <SilverTransformFunctionName> --cli-read-timeo
 # Gold: run after silver (~10 s, idempotent); check in Athena: SELECT * FROM dp_nikola.city_daily ORDER BY date
 # (48 rows). Summary: CloudWatch Logs Insights on GoldTransformLogs, filter event = "gold_summary"
 aws lambda invoke --function-name <GoldTransformFunctionName> --cli-read-timeout 0 out.json
+# After a fresh deploy the bucket name changes: pass the Athena result location per query
+# (--result-configuration OutputLocation=s3://<DataLakeBucketName>/athena-results/); never change the shared
+# primary workgroup. Daily runs: list the rules with aws events list-rules --name-prefix NikolaDataLakeStack
 ```
 
 `ruff check .`, `ruff format --check .` and `pytest` must pass before every commit.
@@ -144,4 +167,7 @@ aws lambda invoke --function-name <GoldTransformFunctionName> --cli-read-timeout
   `duplicate` is expected (every hour arrives in two files); any other reason is logged as `WARNING`.
 - Gold has no rounding: pandas and Athena can differ in the last digits of an average (≈1e-14), so compare
   gold numbers (e.g. across cities in DP-13) with a tolerance, not with `=`.
-- Windows console: force UTF-8 output (city name `Iași`).
+- Windows console: force UTF-8 output (city name `Iași`). In Windows PowerShell 5.1 never rewrite files with
+  `Get-Content`/`Set-Content` (it reads UTF-8 as ANSI and corrupts `—`, `→`); use the editor tools.
+- The Windows AWS CLI cannot read Git Bash paths such as `/tmp/...` in `file://` or output arguments; use
+  Windows paths.

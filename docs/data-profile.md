@@ -55,7 +55,8 @@ plus a few edge cases.
   `503 {"message": "Service temporarily unavailable, try again"}` at random (see §4).
 - **In the data lake (DP-5):** the raw response (all 5 cities, bytes unchanged) for each of the 48 days
   is in `bronze/tourist/YYYY-MM-DD.json` (Lambda `BronzeTouristFunction`, backfill
-  `src/backfill_tourist.py`). Lviv in bronze: 18 412 – 43 348, mean 27 109 (same as above).
+  `src/backfill_tourist.py`; since DP-9 the daily 06:00 UTC schedule runs its catch-up, which fetches every
+  source pollution date that has no file yet). Lviv in bronze: 18 412 – 43 348, mean 27 109 (same as above).
   **In silver (DP-7):** one row per city and day in `nikola_lviv.tourist` (§6, quality checks §7).
   **In gold (DP-8):** the Lviv count is the `tourists` column of `dp_nikola.city_daily` (§8).
 

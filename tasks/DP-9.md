@@ -52,22 +52,22 @@ The whole pipeline runs by itself, every day, without anyone invoking it, and it
 
 ## Acceptance criteria
 
-- [ ] Three `AWS::Events::Rule` resources in `NikolaDataLakeStack`: `cron(0 6 * * ? *)` → bronze ingest +
+- [x] Three `AWS::Events::Rule` resources in `NikolaDataLakeStack`: `cron(0 6 * * ? *)` → bronze ingest +
       bronze tourist, `cron(30 6 * * ? *)` → silver, `cron(0 7 * * ? *)` → gold; CDK unit tests check the
       schedules, the targets and the `lambda:InvokeFunction` permissions (principal `events.amazonaws.com`,
       source = the matching rule).
-- [ ] `BronzeTouristFunction` invoked with an EventBridge scheduled event (no `date`) succeeds and fetches only
+- [x] `BronzeTouristFunction` invoked with an EventBridge scheduled event (no `date`) succeeds and fetches only
       the missing dates; invoked with `{"date": "YYYY-MM-DD"}` it behaves exactly as before. Unit tests (moto)
       cover both, including one failing date.
-- [ ] The other three Lambdas succeed with an EventBridge scheduled event (handlers ignore the event; covered by
+- [x] The other three Lambdas succeed with an EventBridge scheduled event (handlers ignore the event; covered by
       a test).
-- [ ] Test from zero (with confirmation): `cdk destroy` and `cdk deploy` succeed, `cdk diff` touched only our
+- [x] Test from zero (with confirmation): `cdk destroy` and `cdk deploy` succeed, `cdk diff` touched only our
       resources, the secret still exists; after the manual run Athena `SELECT * FROM dp_nikola.city_daily ORDER
       BY date` → 48 rows, one per date.
 - [ ] The schedule runs on its own at least once after the deploy (CloudWatch logs of all four Lambdas at
-      06:00 / 06:30 / 07:00 UTC, no errors; gold still 48 rows).
-- [ ] `README.md` (English, Mermaid data-flow diagram, deploy/run/destroy from zero) and one ADR in `docs/adr/`.
-- [ ] `ruff check`, `ruff format --check` and `pytest` pass.
+      06:00 / 06:30 / 07:00 UTC, no errors; gold still 48 rows). *(First scheduled run: 2026-11-28.)*
+- [x] `README.md` (English, Mermaid data-flow diagram, deploy/run/destroy from zero) and one ADR in `docs/adr/`.
+- [x] `ruff check`, `ruff format --check` and `pytest` pass.
 - [ ] Commit messages are `DP-9: ...`; the PR to `develop` is open with the review report and the
       control-question answer.
 
@@ -79,3 +79,55 @@ The whole pipeline runs by itself, every day, without anyone invoking it, and it
   scheduled mode and the CDK rules) → `security-and-hardening` pass → `/agent-skills:review` (report ready to
   post as a PR comment) → `documentation-and-adrs` (README + ADR) → PR. On any unexpected error:
   `debugging-and-error-recovery`.
+
+## Decisions (confirmed by the user, 2026-11-27)
+
+1. **Tourist without `date` → catch-up:** every pollution day folder of the Lviv location in the **source**
+   bucket that has no `bronze/tourist/<date>.json` yet is fetched. Dates come from the source, not from
+   `bronze/pollution/`, because the ingest starts at the same moment (06:00) and needs ~6 min on a fresh stack.
+   Rejected: "today/yesterday" from `event.time` (the data is from 2022, 2026 dates join nothing, a missed day
+   is never repaired) and a constant date in the rule input. Manual `{"date": ...}` calls and
+   `backfill_tourist.py` are unchanged.
+2. Silver and gold: `max_event_age = 25 min`, `retry_attempts = 2`, on both async hops (EventBridge target
+   `RetryPolicy` — whose default would be 24 h — and Lambda `EventInvokeConfig`). Bronze keeps the defaults.
+3. Tourist Lambda timeout 90 s → 15 min (a from-zero catch-up of 48 dates).
+4. ADR at `docs/adr/0001-pandas-in-lambda-instead-of-glue-etl.md`.
+
+## Result
+
+- **Code (TDD):** `bronze_tourist/handler.py` — `parse_event` returns no date when the key is absent
+  (`{"overwrite": true}` without a date and a bad `date` value still raise); `source_dates` lists the source day
+  folders (`Delimiter="/"`, only our location, chronological); `catch_up` skips existing files, reads the token
+  once and only if something is missing, keeps going after a failing date and raises at the end listing the
+  failed dates. New tests with moto (missing/existing dates, scheduled event and `{}`, one failing date, token
+  read once / not at all, never logged, no source dates, `{"date": ...}` without source config). The handler
+  tests of ingest, silver and gold now run with a real-shaped scheduled event (`tests/conftest.py`).
+- **CDK:** `BronzeSchedule` `cron(0 6 * * ? *)` → ingest + tourist, `SilverSchedule` `cron(30 6 * * ? *)`,
+  `GoldSchedule` `cron(0 7 * * ? *)`; one `lambda:InvokeFunction` permission per target, limited to its rule;
+  no custom input (the targets get the scheduled event); silver/gold async config as in decision 2. Tourist
+  role: `s3:ListBucket` on `levi9-praksa-2026-data` with `s3:prefix` = `pollution/1979 - Zelena 27, Lviv,
+  Ukraine/*` only (no object read, no write); env `SOURCE_BUCKET`, `CITY_LOCATION`; timeout 15 min.
+- **Checks:** `ruff check`, `ruff format --check` clean; `pytest` 342 passed; `cdk synth` OK.
+  `security-and-hardening` pass: no findings (folder names are parsed strictly before they reach a key or the
+  API; catch-up never overwrites; token not logged; only a fake `000000000000` account in tests; no new
+  dependencies).
+- **Test from zero (2026-11-27, each step confirmed by the user):**
+  - `cdk diff` on the old stack: only our new rules, permissions, invoke configs and the tourist
+    policy/env/timeout/code.
+  - `cdk destroy`: stack, bucket, `nikola_lviv`, `dp_nikola`, Lambdas and log groups gone; the secret
+    `tourist_estimate_token`, the other 6 stacks and 8 Glue databases unchanged.
+  - `cdk diff` before deploy: all `[+]`; `cdk deploy` in 130 s; new bucket name; the three rules `ENABLED`,
+    the bronze rule with both targets.
+  - Manual run: bronze ingest 5.5 min (2 059 pollution + 2 060 weather files); `backfill_tourist.py --run`
+    48 written / 0 failed; catch-up with a scheduled-event payload after removing
+    `bronze/tourist/2022-04-20.json` from our bucket → `{"dates": 48, "written": ["2022-04-20"], "skipped": 47,
+    "failed": []}` in 4 s (the source listing works with the narrow IAM), rerun → 48 skipped; silver 81 s
+    (1 031 / 1 031 / 240 rows, only `duplicate` drops, 48 partitions each); gold 15 s (48 rows, 45 complete
+    days, no day without a source).
+  - Athena (results to the new bucket via `OutputLocation`, shared workgroup untouched):
+    `SELECT * FROM dp_nikola.city_daily ORDER BY date` → **48 rows**, 48 dates 2022-03-30 – 2022-05-16,
+    15 columns; same numbers as DP-8 (incomplete days 10 / 19 / 12 hours).
+- **Docs:** `README.md` (what, architecture, Mermaid data flow, schedule in UTC, deploy/fill/verify from zero,
+  destroy), ADR 0001 (pandas in Lambda instead of Glue ETL), `CLAUDE.md`, `docs/data-profile.md`.
+- **Found on the way:** Windows PowerShell 5.1 `Get-Content`/`Set-Content` corrupts UTF-8 (`—`, `→`) — caught
+  before push and fixed; the Windows AWS CLI cannot read Git Bash `/tmp` paths. Both noted in `CLAUDE.md`.

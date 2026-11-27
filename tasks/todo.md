@@ -5,16 +5,16 @@
 - [x] Checkpoint A: suite green (329 passed), scheduled-event test output shown to the user
 - [x] 3. CDK: tourist source listing IAM, env vars, timeout — red → green (`DP-9: Let the tourist Lambda list source dates`)
 - [x] 4. CDK: three EventBridge rules (06:00 / 06:30 / 07:00 UTC) — red → green (`DP-9: Add EventBridge schedules for bronze, silver and gold`)
-- [ ] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user
+- [x] Checkpoint B: `cdk synth`, `security-and-hardening` pass (no findings), review with the user — 342 tests passed
 - [x] 5. `cdk diff` before destroy (stop on anything not ours) — only our new rules, permissions, invoke configs, tourist policy/env/timeout/code (2026-11-27)
 - [x] 6. `cdk destroy NikolaDataLakeStack` (with confirmation) + check what is left — stack, bucket, `nikola_lviv`, `dp_nikola`, Lambdas, log groups gone; secret and the other 6 stacks / 8 Glue databases unchanged (2026-11-27)
 - [x] 7. `cdk deploy NikolaDataLakeStack` (with confirmation) — `cdk diff` all `[+]`; deployed in 130 s; 3 rules ENABLED, bronze rule → ingest + tourist
 - [x] 8. Manual run: bronze ingest → tourist backfill → silver → gold — ingest 5.5 min (2059 + 2060 files); backfill 48 written / 0 failed; catch-up with a scheduled event refilled a removed date (48 dates, 1 written, 47 skipped), rerun 48 skipped; silver 81 s (1031 / 1031 / 240 rows, only `duplicate`); gold 15 s (48 rows, 45 complete days)
 - [x] 9. Athena: `SELECT * FROM dp_nikola.city_daily ORDER BY date` → 48 rows, 48 dates 2022-03-30 – 2022-05-16, 15 columns; same numbers as DP-8
-- [ ] 10. Scheduled run checked the next morning (logs + Athena)
+- [ ] 10. Scheduled run checked the next morning (logs + Athena) — first run 2026-11-28 06:00 / 06:30 / 07:00 UTC
 - [x] 11. `README.md` with Mermaid data flow (`DP-9: Add project README`)
 - [x] 12. ADR: pandas in Lambda instead of Glue ETL (`DP-9: Add ADR for pandas in Lambda`)
-- [ ] 13. Docs in English (`DP-9: Update docs after orchestration`)
+- [x] 13. Docs in English (`CLAUDE.md`, `docs/data-profile.md`, `tasks/DP-9.md`) (`DP-9: Update docs after orchestration`)
 - [ ] 14. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer
 
 ---
