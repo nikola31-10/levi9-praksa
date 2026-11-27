@@ -112,7 +112,8 @@ Glue database `dp_nikola`.
    `dp_<name>` pattern) for the gold table only; silver stays in `nikola_lviv` and gold reads it straight from S3.
 2. A date spine guarantees one row per date even without data (`hours_measured = 0`, NULL averages).
 3. `pm25_above_who` is NULL when `pm25_avg` is NULL.
-4. A repeated measurement in silver stops the gold run before anything is written.
+4. ~~A repeated measurement in silver stops the gold run before anything is written.~~ Dropped after the mentor
+   review: silver guarantees uniqueness, so gold does not re-check it (see Result).
 
 ## Result
 
@@ -142,3 +143,8 @@ Glue database `dp_nikola`.
   (`Code.S3Key`). Rerun (2026-11-26): `gold_summary` at INFO (48 rows, 48 dates, 45 complete days, no day without
   a source), 0 warnings/errors, 8.8 s, 365 MB of 512 MB; Athena `SELECT * FROM dp_nikola.city_daily ORDER BY
   date` → 48 rows, 48 distinct dates.
+- Mentor review of the PR: removed defensive code for cases that cannot happen in this project, with its tests —
+  the foreign-`location` check (and the `CITY_LOCATION` variable of the gold Lambda), the `STATION_ID` format
+  validation (now plain `int(os.environ["STATION_ID"])`, set by our own stack), the repeated-measurement /
+  repeated-tourist-day checks (silver guarantees uniqueness) and `na_action="ignore"` for a tourist row without a
+  city. Kept, as asked: the empty-range checks (`check_rows_in_range`), including the whole-range tourist check.

@@ -393,9 +393,8 @@ entry (the Parquet files go with the bucket).
 
 - **Local day:** silver already converts `time_nano` (UTC) to `Europe/Kyiv` and stores the local date as `date`,
   so gold groups by it directly.
-- **Every measurement once:** silver keeps one row per hour (weather: the latest delivery), so gold does not
-  deduplicate again. A repeated `time_nano` (or two tourist counts for one city and day) is a broken contract:
-  the run fails before writing.
+- **Every measurement once:** silver keeps one row per hour (weather: the latest delivery) and one tourist count
+  per city and day, so gold neither deduplicates again nor re-checks it.
 - **Pollution and weather are aggregated per day separately, then joined on `date`; tourists are left-joined**
   by city and date, so the row exists without them.
 - **Date spine:** exactly one row for every date from 2022-03-30 to 2022-05-16 (48), even if a day had no data
@@ -406,8 +405,8 @@ entry (the Parquet files go with the bucket).
 
 The run fails **before writing** (the previous gold table stays) if a silver table has no files, `pollution` or
 `weather` has no row in the date range, `tourist` has no row for the city in the range (a single day
-without tourists is allowed and gives NULL), a station table holds another `location` than `CITY_LOCATION`, or a
-measurement is repeated. One JSON line per run in `GoldTransformLogs` (counts only; `WARNING` if any day lacks a
+without tourists is allowed and gives NULL). Guarantees silver already gives (one location per bucket prefix,
+one row per measurement, one tourist count per city and day) are not checked again. One JSON line per run in `GoldTransformLogs` (counts only; `WARNING` if any day lacks a
 source), also returned by the Lambda:
 
 ```json

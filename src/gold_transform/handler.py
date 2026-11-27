@@ -15,7 +15,6 @@ Configuration comes from environment variables (set by the CDK stack):
     GOLD_PREFIX       gold layer prefix, e.g. "gold"
     GLUE_DATABASE     Glue database of the gold table, e.g. "dp_nikola"
     GOLD_TABLE        gold table name, e.g. "city_daily"
-    CITY_LOCATION     the station's silver `location`, e.g. "1979 - Zelena 27, Lviv, Ukraine"
     CITY, COUNTRY     e.g. "Lviv", "Ukraine" (city as in the Tourist API)
     STATION_ID        e.g. "1979"
     DATE_FROM/DATE_TO first and last local date of the table, YYYY-MM-DD (inclusive)
@@ -24,7 +23,6 @@ Configuration comes from environment variables (set by the CDK stack):
 import json
 import logging
 import os
-import re
 from datetime import date
 
 import awswrangler as wr
@@ -37,11 +35,11 @@ logger.setLevel(logging.INFO)
 
 # Only the columns the metrics need; `date` (the partition) is added by dataset=True.
 SILVER_COLUMNS = {
-    "pollution": ["location", "time_nano", "pm2_5", "pm10"],
-    "weather": ["location", "time_nano", "temperature", "humidity", "wind_speed_kmh"],
+    "pollution": ["time_nano", "pm2_5", "pm10"],
+    "weather": ["time_nano", "temperature", "humidity", "wind_speed_kmh"],
     "tourist": ["city", "estimated_no_people"],
 }
-# Tables measured at our station: every row must belong to CITY_LOCATION.
+# Tables measured at our station: each must have rows in the date range.
 STATION_TABLES = ("pollution", "weather")
 WEATHER_AVERAGES = ["temperature_avg", "humidity_avg", "wind_speed_avg"]
 
@@ -58,17 +56,6 @@ def read_silver(bucket: str, silver_prefix: str, dataset: str) -> pd.DataFrame:
         frame[city_daily.DATE].astype(str), format="%Y-%m-%d"
     ).dt.date
     return frame
-
-
-def check_station(frame: pd.DataFrame, dataset: str, location: str) -> None:
-    """Raise if a silver station table holds rows of another location (they would be averaged)."""
-    foreign = frame["location"] != location
-    if foreign.any():
-        # Only a count: the location text comes from the data, not from us.
-        raise ValueError(
-            f"Silver {dataset!r} has {int(foreign.sum())} row(s) of another location than "
-            f"CITY_LOCATION; gold was not changed"
-        )
 
 
 def check_rows_in_range(frame: pd.DataFrame, dataset: str, date_from: date, date_to: date) -> None:
@@ -100,7 +87,6 @@ def build_gold(
     gold_prefix: str,
     database: str,
     table: str,
-    location: str,
     city: str,
     country: str,
     station_id: int,
@@ -114,7 +100,6 @@ def build_gold(
     """
     silver = {dataset: read_silver(bucket, silver_prefix, dataset) for dataset in SILVER_COLUMNS}
     for dataset in STATION_TABLES:
-        check_station(silver[dataset], dataset, location)
         check_rows_in_range(silver[dataset], dataset, date_from, date_to)
     # A single day without tourists stays a row with NULL tourists, but none in the whole range
     # means a broken tourist source: refuse to blank those columns of the whole table.
@@ -153,17 +138,6 @@ def build_gold(
     return summary
 
 
-_POSITIVE_INTEGER = re.compile(r"[1-9][0-9]{0,17}")
-
-
-def station_id_from_env() -> int:
-    """STATION_ID as a positive integer (it becomes the bigint station_id column)."""
-    value = os.environ.get("STATION_ID", "")
-    if not _POSITIVE_INTEGER.fullmatch(value):
-        raise ValueError(f"STATION_ID must be a positive integer, got {value!r}")
-    return int(value)
-
-
 def handler(event, context):
     return build_gold(
         bucket=os.environ["DATA_LAKE_BUCKET"],
@@ -171,10 +145,9 @@ def handler(event, context):
         gold_prefix=os.environ["GOLD_PREFIX"],
         database=os.environ["GLUE_DATABASE"],
         table=os.environ["GOLD_TABLE"],
-        location=os.environ["CITY_LOCATION"],
         city=os.environ["CITY"],
         country=os.environ["COUNTRY"],
-        station_id=station_id_from_env(),
+        station_id=int(os.environ["STATION_ID"]),
         date_from=date.fromisoformat(os.environ["DATE_FROM"]),
         date_to=date.fromisoformat(os.environ["DATE_TO"]),
     )

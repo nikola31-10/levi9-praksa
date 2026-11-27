@@ -25,7 +25,6 @@ CONFIG = {
     "gold_prefix": "gold",
     "database": GOLD_DATABASE,
     "table": "city_daily",
-    "location": LOCATION,
     "city": "Lviv",
     "country": "Ukraine",
     "station_id": 1979,
@@ -65,11 +64,11 @@ def _write_silver(dataset: str, frame: pd.DataFrame) -> None:
     )
 
 
-def _pollution(rows, location=LOCATION) -> pd.DataFrame:
+def _pollution(rows) -> pd.DataFrame:
     """rows: (date, time_nano, pm2_5)."""
     return pd.DataFrame(
         {
-            "location": location,
+            "location": LOCATION,
             "time_nano": [nano for _, nano, _ in rows],
             "pm1_0": float("nan"),
             "pm2_5": [pm for _, _, pm in rows],
@@ -79,11 +78,11 @@ def _pollution(rows, location=LOCATION) -> pd.DataFrame:
     )
 
 
-def _weather(rows, location=LOCATION) -> pd.DataFrame:
+def _weather(rows) -> pd.DataFrame:
     """rows: (date, time_nano, temperature)."""
     return pd.DataFrame(
         {
-            "location": location,
+            "location": LOCATION,
             "time_nano": [nano for _, nano, _ in rows],
             "temperature": [temp for _, _, temp in rows],
             "humidity": pd.array([70] * len(rows), dtype="Int64"),
@@ -297,31 +296,13 @@ def test_no_tourist_row_for_the_city_in_the_range_fails_before_writing(aws):
     assert _gold_keys(aws) == []
 
 
-def test_foreign_location_in_silver_fails_before_writing(aws):
-    _seed_silver()
-    _write_silver("pollution", _pollution([(D1, 1, 10.0)], location="42 - Other street, Kyiv"))
-
-    with pytest.raises(ValueError, match="location"):
-        gold.build_gold(**CONFIG)
-    assert _gold_keys(aws) == []
-
-
-def test_repeated_measurement_in_silver_fails_before_writing(aws):
-    _seed_silver()
-    _write_silver("pollution", _pollution([(D1, 1, 10.0), (D1, 1, 12.0)]))
-
-    with pytest.raises(ValueError, match="pollution"):
-        gold.build_gold(**CONFIG)
-    assert _gold_keys(aws) == []
-
-
 def test_failed_run_keeps_the_previous_gold_table(aws):
     _seed_silver()
     gold.build_gold(**CONFIG)
     before = _gold_keys(aws)
-    _write_silver("pollution", _pollution([(D1, 1, 10.0)], location="42 - Other street, Kyiv"))
+    _write_silver("weather", _weather([(date(2022, 5, 1), 9, 4.0)]))
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="weather"):
         gold.build_gold(**CONFIG)
     assert _gold_keys(aws) == before
 
@@ -337,7 +318,6 @@ def test_handler_reads_its_configuration_from_env(aws, monkeypatch):
         "GOLD_PREFIX": "gold",
         "GLUE_DATABASE": GOLD_DATABASE,
         "GOLD_TABLE": "city_daily",
-        "CITY_LOCATION": LOCATION,
         "CITY": "Lviv",
         "COUNTRY": "Ukraine",
         "STATION_ID": "1979",
@@ -353,11 +333,3 @@ def test_handler_reads_its_configuration_from_env(aws, monkeypatch):
     table = _read_gold()
     assert set(table["station_id"]) == {1979}
     assert set(table["country"]) == {"Ukraine"}
-
-
-@pytest.mark.parametrize("bad", ["", "abc", "-1", "1.5"])
-def test_handler_rejects_a_station_id_that_is_not_a_positive_integer(aws, monkeypatch, bad):
-    monkeypatch.setenv("STATION_ID", bad)
-
-    with pytest.raises(ValueError, match="STATION_ID"):
-        gold.station_id_from_env()

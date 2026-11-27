@@ -48,8 +48,8 @@ silver and gold schemas, proposed JOIN). The spec of the current task is in `tas
     `wr.s3.read_parquet`. Pure, unit-tested `city_daily.py`: `GOLD_SCHEMA` (the 15-column contract for DP-13:
     names, order, Glue types), daily pollution/weather aggregates joined on `date`, Lviv tourists joined by
     NFC city name, a date spine so every date has a row, no rounding. `handler.py` fails before writing on a
-    missing/empty silver table, no Lviv tourist row in the range, a foreign `location` or a repeated
-    measurement, logs one JSON `gold_summary`
+    missing/empty silver table or no Lviv tourist row in the range (uniqueness is silver's guarantee and is
+    not re-checked), logs one JSON `gold_summary`
     line (counts only) and writes one unpartitioned Parquet dataset with
     `wr.s3.to_parquet(dataset=True, mode="overwrite", database="dp_nikola", table="city_daily",
     dtype=GOLD_SCHEMA)`. Same pandas layer; `src/gold_transform` is on the pytest path as well.

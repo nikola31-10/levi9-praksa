@@ -701,7 +701,6 @@ def test_gold_function_gets_config_from_environment(template):
         "GOLD_PREFIX": GOLD_PREFIX,
         "GLUE_DATABASE": GOLD_DATABASE,
         "GOLD_TABLE": GOLD_TABLE,
-        "CITY_LOCATION": CITY_LOCATION,
         "CITY": GOLD_CITY,
         "COUNTRY": GOLD_COUNTRY,
         "STATION_ID": GOLD_STATION_ID,

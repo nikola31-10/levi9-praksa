@@ -89,14 +89,6 @@ def test_daily_pollution_does_not_round():
     assert result["pm25_avg"] == 5 / 3
 
 
-def test_daily_pollution_rejects_a_measurement_counted_twice():
-    # Silver guarantees one row per hour; a repeat would be averaged twice, so stop instead.
-    pollution = pollution_rows([(D1, 1, 10.0, 20.0), (D1, 1, 30.0, 40.0)])
-
-    with pytest.raises(ValueError, match="pollution"):
-        city_daily.daily_pollution(pollution)
-
-
 # --- daily_weather -----------------------------------------------------------------------------
 
 
@@ -140,14 +132,6 @@ def test_daily_weather_averages_skip_empty_values():
     assert result["temperature_avg"] == 10.0
     assert result["humidity_avg"] == 70.0
     assert result["wind_speed_avg"] == 4.0
-
-
-def test_daily_weather_rejects_a_measurement_counted_twice():
-    # Silver already keeps only the latest weather delivery per hour; gold must not see two.
-    weather = weather_rows([(D1, 1, 10.0, 70, 5.0), (D1, 1, 11.0, 71, 6.0)])
-
-    with pytest.raises(ValueError, match="weather"):
-        city_daily.daily_weather(weather)
 
 
 # --- GOLD_SCHEMA (contract for DP-13) ----------------------------------------------------------
@@ -200,23 +184,6 @@ def test_daily_tourists_matches_the_city_name_in_nfc_form():
     result = city_daily.daily_tourists(tourist, IASI_NFC)
 
     assert result["tourists"].tolist() == [300]
-
-
-def test_daily_tourists_ignores_a_row_without_a_city_name():
-    tourist = pd.concat(
-        [tourist_rows([("Lviv", 100, D1)]), tourist_rows([(None, 999, D2)])], ignore_index=True
-    )
-
-    result = city_daily.daily_tourists(tourist, "Lviv")
-
-    assert result["tourists"].tolist() == [100]
-
-
-def test_daily_tourists_rejects_two_counts_for_one_day():
-    tourist = tourist_rows([("Lviv", 100, D1), ("Lviv", 100, D1)])
-
-    with pytest.raises(ValueError, match="tourist"):
-        city_daily.daily_tourists(tourist, "Lviv")
 
 
 # --- build_city_daily --------------------------------------------------------------------------
