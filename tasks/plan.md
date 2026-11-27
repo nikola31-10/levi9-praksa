@@ -1,148 +1,176 @@
-# DP-8 plan: Gold table `city_daily`
+# DP-9 plan: Orchestration and MVP
 
-Source spec: `tasks/DP-8.md` (gold schema = contract for DP-13). Task list: `tasks/todo.md`.
-The DP-7 plan is in git history (`git show e74d584:tasks/plan.md`).
+Source spec: `tasks/DP-9.md`. Task list: `tasks/todo.md`.
+The DP-8 plan is in git history (`git show 2f9dd17:tasks/plan.md`).
 
 ## Overview
 
-A new Lambda `GoldTransformFunction` reads the three silver tables, aggregates pollution and weather per Lviv
-local day separately, joins them on `date`, left-joins the Lviv tourist count, computes the metrics and writes
-`gold/city_daily/` (one Parquet dataset, no partitions, `mode="overwrite"`) registered as
-`dp_nikola.city_daily` with the exact 15-column contract. Expected result: 48 rows, one per date
-2022-03-30 – 2022-05-16.
+Three EventBridge rules in `NikolaDataLakeStack` start the existing Lambdas every day at 06:00 / 06:30 /
+07:00 **UTC**. The only code change is in `BronzeTouristFunction`, which today cannot be started by a schedule.
+Then the stack is destroyed and rebuilt from zero (with confirmation), the pipeline is run by hand and checked
+in Athena (48 rows), and the project gets a README and an ADR.
 
-## Dependency graph
+## What EventBridge sends, and how each Lambda reacts (checked in the code)
 
+A scheduled `aws_events.Rule` with a `LambdaFunction` target and no custom input invokes the function
+**asynchronously** with the scheduled event itself:
+
+```json
+{"version": "0", "id": "…", "detail-type": "Scheduled Event", "source": "aws.events",
+ "account": "<account>", "time": "2026-11-28T06:00:00Z", "region": "eu-north-1",
+ "resources": ["arn:aws:events:eu-north-1:<account>:rule/<rule-name>"], "detail": {}}
 ```
-city_daily.py (pure, pandas only)                 ← unit tests, red → green
-  daily_pollution · daily_weather · daily_tourists · build_city_daily · GOLD_SCHEMA (names/order/types)
-        │
-        └── handler.py (I/O)                      ← moto S3 + Glue
-              wr.s3.read_parquet(silver/<dataset>/) → build_city_daily → wr.s3.to_parquet(gold, dtype=GOLD_SCHEMA)
-                    │
-                    └── data_lake_stack.py        ← CDK assertions: Glue DB dp_nikola, Lambda, IAM
-                          │
-                          └── cdk diff → deploy (confirm) → invoke → Athena → docs → review → PR
-```
+
+| Lambda | Uses the event? | With the scheduled event today |
+|---|---|---|
+| `BronzeIngestFunction` (`src/bronze_ingest/handler.py`) | no — config from env | works: copies new files, skips existing ones |
+| `BronzeTouristFunction` (`src/bronze_tourist/handler.py`) | yes — `parse_event` needs `date` | **fails**: `parse_date(None)` → `ValueError: date must be a YYYY-MM-DD string, got NoneType` |
+| `SilverTransformFunction` | no | works: rebuilds the three silver tables |
+| `GoldTransformFunction` | no | works: rebuilds `city_daily` |
+
+**There is no default date for the tourist Lambda.** `event.get("date")` is `None` and the handler raises. An
+async invocation that raises is retried by Lambda twice (≈1 and ≈2 min later), fails the same way three
+times and the event is dropped — the tourist step would never run on its own.
+
+### Decision needed: what the tourist step fetches when there is no `date`
+
+| Option | What it does | Verdict |
+|---|---|---|
+| **A. Catch-up (recommended)** | No `date` key → list the day folders of `pollution/<Lviv location>/` in the **source** bucket, convert `DD-MM-YYYY` → `YYYY-MM-DD`, and fetch each date whose `bronze/tourist/<date>.json` does not exist yet (existing ones are skipped, as today). One failing date does not stop the others; the invocation fails at the end if any date failed, so the error is visible and the async retry fetches only what is still missing. | Tourist data exists for exactly the dates that have measurements, which is what silver and gold join on. A new day in the source gets its tourist file the same morning; a missed day is fixed by the next run. A from-zero deploy fills all 48 dates by itself. |
+| B. "Today"/"yesterday" from `event["time"]` | Fetch one date derived from the event time (UTC). | Rejected: the source data is 2022-03-30 – 2022-05-16, so 2026 dates never join anything; it is unknown whether the API answers for 2026; a missed day is never repaired. |
+| C. Constant input in the rule (`RuleTargetInput.from_object({"date": …})`) | The rule always sends the same date. | Rejected: one fixed date is not a daily pipeline. EventBridge input transformers cannot cut `YYYY-MM-DD` out of `$.time` either. |
+
+Why the dates come from the **source** bucket and not from `bronze/pollution/`: the ingest and the tourist
+targets start at the same moment (06:00). On a from-zero day the ingest needs ~6 min, so `bronze/pollution/`
+would still be (partly) empty when the tourist step lists it. Listing the source has no such race. The tourist
+role gets only `s3:ListBucket` on the source bucket with the condition `s3:prefix` =
+`pollution/1979 - Zelena 27, Lviv, Ukraine/*` — no `GetObject`, no write. Manual `{"date": …}` calls and
+`src/backfill_tourist.py` keep working unchanged.
+
+## Time zone
+
+`aws_events.Rule` schedules are always **UTC** (`events.Schedule.cron(minute="0", hour="6")` →
+`cron(0 6 * * ? *)`). Rules have no time-zone option (only EventBridge *Scheduler* has one, and the ticket
+asks for `aws_events.Rule`). Local times: Lviv 08:00/08:30/09:00 (winter, UTC+2) and 09:00/09:30/10:00
+(summer, UTC+3); Belgrade one hour earlier. The UTC schedule never shifts with daylight saving, so the 30-min
+gaps stay exactly 30 min all year.
+
+## Ordering and timing
+
+The steps are chained by **time**, not by success: silver at 06:30 does not know whether bronze succeeded.
+That is acceptable here because every step is idempotent (bronze skips existing files, silver and gold rebuild
+from scratch), and the gaps are larger than the runtimes:
+
+| Step | Runtime (measured) | Window until the next step |
+|---|---|---|
+| Bronze ingest | ~6 min first run, seconds afterwards (timeout 10 min) | 30 min |
+| Bronze tourist (catch-up) | ~1 s per missing date; 48 dates ≈ 1 min with occasional 503 retries | 30 min |
+| Silver | ~1.5 min (timeout 5 min) | 30 min |
+| Gold | ~10 s (timeout 2 min) | — |
+
+- Async retries: Lambda retries a failed async invocation twice. For silver and gold set
+  `max_event_age = 25 min` (`configure_async_invoke`), so a late retry or a throttled event (both have
+  `reserved_concurrent_executions=1`) is dropped instead of running into the next step.
+- Step Functions (one state machine: bronze → silver → gold, on success) would chain by success instead of
+  time; rejected for this ticket because the spec asks for three `aws_events.Rule`s. Noted in the README as a
+  possible next step.
 
 ## Architecture decisions
 
-- **Glue database `dp_nikola`, created by our stack** (`glue.CfnDatabase`, like `nikola_lviv`), so
-  `cdk destroy` removes it. Silver stays in `nikola_lviv`; only the gold table lives in `dp_nikola` (the name
-  the ticket and DP-13 use). Checked 2026-11-26: `dp_nikola` does not exist; other interns already use the same
-  `dp_<name>` pattern (`dp_filip`, `dp_katarina`, `dp_mateja`), so the name is ours and follows the convention.
-- **Silver is read straight from S3**: `wr.s3.read_parquet("s3://<bucket>/silver/<dataset>/", dataset=True,
-  columns=[...])`. No Glue/Athena call for reading → the gold Lambda needs no Glue rights on `nikola_lviv`
-  and no Athena workgroup/result bucket; the partition `date` comes back as text and is parsed to a date.
-- **Separate Lambda** (`src/gold_transform/`, same pandas layer `AWSSDKPandas-Python312:32`), not a fourth
-  dataset in the silver Lambda: different inputs/outputs and IAM, and it runs after silver (manual invoke for
-  now; orchestration is a later ticket).
-- **`city_daily.py` (pure):**
-  - `GOLD_SCHEMA`: ordered dict `column → Glue type` (the contract); `GOLD_COLUMNS = list(GOLD_SCHEMA)`.
-  - `daily_pollution(pollution) -> [date, pm25_avg, pm10_avg, pm25_max, hours_measured]`:
-    `mean`/`max` skip nulls; `hours_measured = nunique(time_nano)`.
-  - `daily_weather(weather) -> [date, temperature_avg, humidity_avg, wind_speed_avg]` from `temperature`,
-    `humidity` (bigint → double), `wind_speed_kmh`.
-  - `daily_tourists(tourist, city) -> [date, tourists]`: rows where `NFC(city) == NFC("Lviv")`.
-  - `build_city_daily(pollution, weather, tourist, *, city, country, station_id, date_from, date_to)`:
-    date spine `date_from..date_to` ← left join pollution daily ← left join weather daily ← left join
-    tourists; `pm25_above_who = pm25_avg > 15` (null if `pm25_avg` is null), `is_complete_day =
-    hours_measured >= 20`, `exposure_index = tourists * pm25_avg` (null if either is null); `city` NFC;
-    columns in contract order, nullable dtypes (`Int64`, `boolean`, `Float64`→`float64` with NaN).
-    No rounding.
-  - **"Each measurement once":** silver already deduplicates (weather keeps the latest delivery), so gold does
-    not deduplicate again; a duplicate `time_nano` (or a duplicate tourist `(city, date)`) in silver is a
-    broken contract → `ValueError`, nothing written.
-- **`handler.py` (I/O):** config from env (`DATA_LAKE_BUCKET`, `SILVER_PREFIX`, `GOLD_PREFIX`,
-  `GLUE_DATABASE=dp_nikola`, `GOLD_TABLE=city_daily`, `CITY=Lviv`, `COUNTRY=Ukraine`, `STATION_ID=1979`,
-  `CITY_LOCATION`, `DATE_FROM=2022-03-30`, `DATE_TO=2022-05-16`). Fails before writing if a silver table is
-  empty in the range or contains a `location` other than `CITY_LOCATION`. Writes
-  `wr.s3.to_parquet(df, "s3://<bucket>/gold/city_daily/", dataset=True, mode="overwrite",
-  database="dp_nikola", table="city_daily", dtype=GOLD_SCHEMA)` (no `partition_cols`). Logs one JSON line
-  `{"event": "gold_summary", "rows": 48, "complete_days": .., "days_without_tourists": .., ...}` (counts only)
-  and returns it.
-- **CDK:** `GoldTransformFunction` (pandas layer, 512 MB, 2 min, reserved concurrency 1, own log group with
-  1-week retention). IAM least privilege: `grant_read` on `silver/{pollution,weather,tourist}/*`;
-  plain `s3:PutObject`/`s3:DeleteObject` on `gold/city_daily/*`; Glue `GetTable`/`CreateTable`/`UpdateTable`
-  (plus whatever awswrangler proves to need for an unpartitioned overwrite — checked in moto and on the first
-  real run) only on `catalog`, `database/dp_nikola`, `table/dp_nikola/*`. Output `GoldTransformFunctionName`.
-  `station_id` is derived from `CITY_LOCATION` (`"1979 - ..."` → `1979`) in one place.
-- **Tooling:** `pyproject.toml` adds `src/gold_transform` to the pytest path and `gold_transform`,
-  `city_daily` to ruff's first-party list (in Lambda the handler imports `city_daily` as a sibling).
+- **One rule per layer**, three rules: `BronzeSchedule` (two targets), `SilverSchedule`, `GoldSchedule`, CDK
+  generated names (prefixed by the stack name, so unique in the shared account), on the default event bus,
+  `description` with the UTC time. `targets.LambdaFunction` adds the `lambda:InvokeFunction` permission with
+  `SourceArn` = that rule only.
+- **Tourist handler:** `parse_event` returns `date = None` when the key is absent (the key present with a bad
+  value still raises, as today). `handler` then calls a new `catch_up(...)` that lists the source dates and
+  calls the existing `ingest_date` for each; the Secrets Manager token is read once per invocation, not per
+  date. Return value: `{"dates": n, "written": [...], "skipped": k, "failed": [...]}`; non-empty `failed` →
+  raise at the end (message lists the dates and the error text, never the token).
+- **Tourist Lambda config:** new env vars `SOURCE_BUCKET`, `CITY_LOCATION`; timeout 90 s → **15 min** (the
+  maximum): a from-zero catch-up of 48 dates usually takes ~1 min, but in the worst case (every call 503
+  four times) one date takes ~47 s. If a run is cut off, the next run continues — files written are kept.
+- **No change** to `BronzeIngestFunction`, silver, gold or `backfill_tourist.py`; a parametrized test confirms
+  their handlers accept the scheduled event (the event is not read).
 
 ## Task list
 
-### Phase 1: Pure logic (TDD)
+### Phase 1: Tourist scheduled mode (TDD)
 
-**Task 1: Daily pollution and weather aggregates** — S
-- Acceptance: `daily_pollution` gives mean/max of `pm2_5`, mean of `pm10`, `hours_measured` = unique
-  `time_nano` per date; nulls skipped; a date with only null PM values → null averages but counted hours;
-  `daily_weather` gives the three averages; a duplicate `time_nano` raises.
-- Verify: `pytest tests/test_city_daily.py` (red first, then green).
-- Files: `src/gold_transform/city_daily.py`, `tests/test_city_daily.py`, `pyproject.toml`.
-
-**Task 2: Tourist join and `build_city_daily`** — S
-- Acceptance: exactly one row per date in the range (dates outside are dropped, missing dates exist with
-  nulls / `hours_measured = 0`); tourist matched by NFC city name, missing → `tourists` and `exposure_index`
-  null; `pm25_above_who` boundary (`15.0` → false, `15.01` → true); `is_complete_day` boundary (19 / 20);
-  columns and order = `GOLD_SCHEMA`; no rounding (`28.43` stays `28.43`).
-- Verify: `pytest tests/test_city_daily.py`.
-- Files: same as Task 1.
+- [x] **1. Spec, plan, todo + tick DP-8** — this file, `tasks/DP-9.md`, `tasks/todo.md`, DP-8 PR item ticked.
+  Commit `DP-9: Add DP-9 spec and plan`.
+- [ ] **2. `source_dates` + catch-up** — red → green. Tests (moto S3 + patched `fetch_estimate`): scheduled
+  event → lists the source day folders (only our location, `Delimiter="/"`), skips existing bronze files,
+  writes the missing ones; `{}` behaves the same; a failing date does not stop the others and the run raises
+  at the end with that date; `{"date": "2022-04-01"}` unchanged; `{"date": null}` still raises; the token is
+  read once and never appears in logs. Commit `DP-9: Fetch missing tourist dates when invoked without a date`.
 
 ### Checkpoint A
-- [ ] Suite green; `build_city_daily` run locally on the real silver tables (read-only, `AWS_PROFILE=nikola`)
-      and the 48 rows shown to the user.
+`pytest` green, scheduled-event test output shown to the user.
 
-### Phase 2: Lambda and infrastructure
+### Phase 2: Infrastructure
 
-**Task 3: Gold handler** — M
-- Acceptance (moto S3 + Glue): silver written with `wr.s3.to_parquet` as in DP-6/7 is read back; gold lands
-  in `gold/city_daily/` without partition folders; Glue table `dp_nikola.city_daily` has the 15 columns in
-  order with the contract types; a rerun overwrites (same row count); empty silver / foreign `location` →
-  error and nothing written; the `gold_summary` log line has counts only.
-- Verify: `pytest tests/test_gold_handler.py`.
-- Files: `src/gold_transform/handler.py`, `src/gold_transform/__init__.py`, `tests/test_gold_handler.py`.
-
-**Task 4: CDK — Glue DB `dp_nikola`, gold Lambda, IAM** — M
-- Acceptance (CDK assertions): `AWS::Glue::Database` `dp_nikola`; Lambda with the pandas layer, env vars,
-  reserved concurrency 1; IAM: read only `silver/{pollution,weather,tourist}/*`, put/delete only
-  `gold/city_daily/*`, explicit Glue actions only on `dp_nikola` (no `glue:*`, no account ID in the template).
-- Verify: `pytest infra/tests/unit/test_data_lake_stack.py`; `cdk synth`.
-- Files: `infra/infra/data_lake_stack.py`, `infra/tests/unit/test_data_lake_stack.py`.
+- [ ] **3. Tourist Lambda IAM/env/timeout** — red → green (CDK assertions): `s3:ListBucket` on the source
+  bucket with the `s3:prefix` condition, no `s3:GetObject`/`PutObject` on the source, new env vars, 15 min.
+  Commit `DP-9: Let the tourist Lambda list source dates`.
+- [ ] **4. EventBridge rules** — red → green: three rules with the exact cron expressions, the bronze rule
+  targets exactly ingest + tourist, silver/gold rules one target each, four `AWS::Lambda::Permission` with
+  principal `events.amazonaws.com` and the matching rule as source, `MaximumEventAgeInSeconds = 1500` for
+  silver and gold. Handlers-ignore-event test for ingest/silver/gold. Commit
+  `DP-9: Add EventBridge schedules for bronze, silver and gold`.
 
 ### Checkpoint B
-- [ ] `ruff check`, `ruff format --check`, `pytest`, `cdk synth` green; `security-and-hardening` pass;
-      review with the user.
+`ruff check`, `ruff format --check`, `pytest`, `cdk synth` green; `security-and-hardening` pass (new IAM, new
+trigger surface); review with the user.
 
-### Phase 3: Deploy, verify, document, ship
+### Phase 3: Test from zero (every AWS step only after explicit confirmation)
 
-**Task 5: Deploy and verify in AWS** (each AWS step with confirmation)
-- `cdk diff` (only our resources: new Glue DB, Lambda, role, log group) → `cdk deploy` → invoke →
-  Athena `SELECT * FROM dp_nikola.city_daily ORDER BY date` = 48 rows / 48 distinct dates;
-  `SHOW COLUMNS` / Glue `get-table` = contract; spot-check one day by hand against silver
-  (e.g. `avg(pm2_5)`, `count(DISTINCT time_nano)`, `avg(temperature)` for 2022-04-20).
+- [ ] **5. Before destroy:** `cdk diff` (expected: only our new rules, permissions, tourist policy/env/timeout,
+  silver/gold `EventInvokeConfig`; stop on anything else). Note the current bucket name and the row count in
+  Athena for comparison. Pick a time outside 05:50–07:15 UTC so the new rules do not fire during the test.
+- [ ] **6. `cdk destroy NikolaDataLakeStack`** (confirm). Check: stack gone, our bucket gone, Glue databases
+  `nikola_lviv` and `dp_nikola` gone, the secret `tourist_estimate_token` and all other interns' resources
+  still there.
+- [ ] **7. `cdk deploy NikolaDataLakeStack`** (confirm). New bucket name from the stack outputs (it changes).
+- [ ] **8. Manual run in order:** bronze ingest (`--cli-read-timeout 0`, ~6 min) → tourist: `python
+  src/backfill_tourist.py --run` (48 dates; also try one invoke with a scheduled-style event to show catch-up
+  reports all 48 as skipped) → silver → gold. Check the `silver_quality` (only `duplicate`) and `gold_summary`
+  lines.
+- [ ] **9. Athena:** `SELECT * FROM dp_nikola.city_daily ORDER BY date` → 48 rows, 2022-03-30 – 2022-05-16.
+  Query results go to the **new** bucket via `aws athena start-query-execution --result-configuration
+  OutputLocation=s3://<new bucket>/athena-results/` (we never change the shared `primary` workgroup).
+- [ ] **10. Scheduled run:** the next morning check CloudWatch logs of all four Lambdas at 06:00/06:30/07:00
+  UTC (no errors; tourist catch-up: 48 skipped) and Athena again (48 rows).
 
-**Task 6: Docs** — `docs/data-profile.md` §8 Gold (schema, rules, results), `CLAUDE.md` (structure, commands,
-Glue databases), tick `tasks/DP-8.md`.
+### Phase 4: Document and ship
 
-**Task 7: Review and PR** — `/agent-skills:review` with a security pass (report for the PR comment), push,
-PR to `develop` with the control-question answer; no merge until the mentor approves.
+- [ ] **11. README.md** (`documentation-and-adrs`): what the project does, architecture (layers, Lambdas,
+  schedule in UTC, Glue/Athena), Mermaid data-flow diagram, prerequisites, deploy and run from zero, verify in
+  Athena, destroy, repository layout. Commit `DP-9: Add project README`.
+- [ ] **12. ADR** `docs/adr/0001-pandas-in-lambda-instead-of-glue-etl.md`: context (≈4 200 tiny CSV files,
+  ~2.5k silver rows, 48 gold rows, shared sandbox account), decision, reasons (cost per run, cold start vs.
+  Glue job start-up, unit-testable pure pandas, one deploy tool, AWS SDK for pandas layer), rejected
+  alternatives (Glue ETL/PySpark, Glue Python shell, Athena CTAS/dbt, EMR), consequences and when to revisit
+  (15-min / memory limits, data growth). Commit `DP-9: Add ADR for pandas in Lambda`.
+- [ ] **13. Docs:** `CLAUDE.md` (schedules, tourist modes, commands), `docs/data-profile.md` if needed,
+  `tasks/DP-9.md` result. Commit `DP-9: Update docs after orchestration`.
+- [ ] **14.** `/agent-skills:review` + report, push, PR to `develop` with the control-question answer.
 
 ## Risks and mitigations
 
-| Risk | Impact | Mitigation |
-|---|---|---|
-| `dp_nikola` already exists in the shared catalog (another intern / mentor) | High | Check with `aws glue get-database` before Task 4; if it exists, stop and ask instead of importing/overwriting it |
-| awswrangler needs Glue actions beyond `GetTable/CreateTable/UpdateTable` for an unpartitioned overwrite | Med | Check the calls in moto during Task 3; first real run shows any `AccessDenied` (then add only that action) |
-| Floating-point means: pandas `mean` vs Athena `avg` may differ in the last digit (e.g. `28.430000000000003`) | Low | No rounding by contract; document it; DP-13 comparisons should use a tolerance |
-| Partition `date` read back as string/categorical from silver | Low | Parse explicitly to `date`; covered by the handler test |
-| Gold runs before silver is rebuilt (stale input) | Low | Manual order documented (silver → gold); orchestration is a later ticket |
+| Risk | Mitigation |
+|---|---|
+| A rule fires during the from-zero test | Test outside 05:50–07:15 UTC; all steps are idempotent and silver/gold have reserved concurrency 1 anyway. |
+| Silver runs before bronze finished (time chaining) | 30-min gaps vs. ≤6-min runtimes; idempotent steps; the next day repairs a bad run. |
+| Tourist catch-up hits the 15-min timeout (API down) | Files written so far are kept; next run continues; manual backfill still available. |
+| `cdk destroy` touches something not ours | `cdk diff`/`cdk destroy` only on `NikolaDataLakeStack`; the secret is imported (`from_secret_partial_arn`), not owned; check the list of remaining resources after destroy. |
+| Athena results location points to the deleted bucket | Pass `OutputLocation` per query (new bucket); the shared workgroup is not changed. |
+| Unexpected daily cost | 4 short Lambda runs/day; ~4 200 S3 list/head calls per ingest run — negligible. |
 
-## Decisions (confirmed by the user, 2026-11-26)
+## Decisions (confirmed by the user, 2026-11-27)
 
-1. **Glue database:** our stack creates `dp_nikola` for the gold table only; silver stays in `nikola_lviv`
-   and is read straight from S3.
-2. **Days without any data:** a date spine of the 48 dates guarantees exactly one row per date
-   (`hours_measured = 0`, nulls elsewhere if a day had no data).
-3. **`pm25_above_who`** is NULL when `pm25_avg` is NULL.
-4. **Duplicates in silver** (`time_nano`, or tourist `(city, date)`) stop the gold run before anything is written.
+1. Tourist without `date`: **option A** — catch-up of the source dates of the Lviv location that have no
+   `bronze/tourist/<date>.json` yet; manual `{"date": …}` calls and `backfill_tourist.py` stay unchanged.
+2. `max_event_age = 25 min` on silver and gold (`configure_async_invoke`), with the retry setting made
+   explicit (`retry_attempts = 2`, the Lambda default).
+3. Tourist Lambda timeout 90 s → 15 min.
+4. ADR at `docs/adr/0001-pandas-in-lambda-instead-of-glue-etl.md`.

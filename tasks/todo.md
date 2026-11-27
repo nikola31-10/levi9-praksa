@@ -1,4 +1,25 @@
-# DP-8 todo (details in `tasks/plan.md`)
+# DP-9 todo (details in `tasks/plan.md`)
+
+- [x] 1. Spec, plan, todo + tick DP-8 (`DP-9: Add DP-9 spec and plan`)
+- [ ] 2. Tourist catch-up mode for events without `date` — red → green (`DP-9: Fetch missing tourist dates when invoked without a date`)
+- [ ] Checkpoint A: suite green, scheduled-event test output shown to the user
+- [ ] 3. CDK: tourist source listing IAM, env vars, timeout — red → green (`DP-9: Let the tourist Lambda list source dates`)
+- [ ] 4. CDK: three EventBridge rules (06:00 / 06:30 / 07:00 UTC) — red → green (`DP-9: Add EventBridge schedules for bronze, silver and gold`)
+- [ ] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user
+- [ ] 5. `cdk diff` before destroy (stop on anything not ours)
+- [ ] 6. `cdk destroy NikolaDataLakeStack` (with confirmation) + check what is left
+- [ ] 7. `cdk deploy NikolaDataLakeStack` (with confirmation)
+- [ ] 8. Manual run: bronze ingest → tourist backfill → silver → gold
+- [ ] 9. Athena: `SELECT * FROM dp_nikola.city_daily ORDER BY date` → 48 rows
+- [ ] 10. Scheduled run checked the next morning (logs + Athena)
+- [ ] 11. `README.md` with Mermaid data flow (`DP-9: Add project README`)
+- [ ] 12. ADR: pandas in Lambda instead of Glue ETL (`DP-9: Add ADR for pandas in Lambda`)
+- [ ] 13. Docs in English (`DP-9: Update docs after orchestration`)
+- [ ] 14. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer
+
+---
+
+# DP-8 todo (archive)
 
 - [x] 0. Check in the shared account that the Glue database `dp_nikola` is free — free (2026-11-26)
 - [x] 1. `daily_pollution` / `daily_weather` — red → green (`DP-8: Add daily pollution and weather aggregates`)
@@ -9,7 +30,7 @@
 - [x] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user (approved)
 - [x] 5. `cdk diff` → deploy → invoke → Athena checks (with confirmation) — 48 rows / 48 dates, schema = contract
 - [x] 6. Docs in English (`CLAUDE.md`, `docs/data-profile.md`, `tasks/DP-8.md`) (`DP-8: Update docs after gold table`)
-- [ ] 7. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer
+- [x] 7. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer — PR #7 merged
 
 ---
 
