@@ -15,7 +15,7 @@
 - [x] 11. `README.md` with Mermaid data flow (`DP-9: Add project README`)
 - [x] 12. ADR: pandas in Lambda instead of Glue ETL (`DP-9: Add ADR for pandas in Lambda`)
 - [x] 13. Docs in English (`CLAUDE.md`, `docs/data-profile.md`, `tasks/DP-9.md`) (`DP-9: Update docs after orchestration`)
-- [ ] 14. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer
+- [ ] 14. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer — review approve (fixes in `30cffe3`), branch pushed; PR after the scheduled run is checked
 
 ---
 

@@ -131,3 +131,13 @@ The whole pipeline runs by itself, every day, without anyone invoking it, and it
   destroy), ADR 0001 (pandas in Lambda instead of Glue ETL), `CLAUDE.md`, `docs/data-profile.md`.
 - **Found on the way:** Windows PowerShell 5.1 `Get-Content`/`Set-Content` corrupts UTF-8 (`—`, `→`) — caught
   before push and fixed; the Windows AWS CLI cannot read Git Bash `/tmp` paths. Both noted in `CLAUDE.md`.
+- **Code review** (independent agent, at `b329d66`): **approve**, no critical or required findings. Fixed in
+  `30cffe3`: the source bucket is imported once and shared by the ingest and tourist Lambdas (synthesized
+  template unchanged); "a late retry never overlaps the next step" softened in README/CLAUDE.md/stack comment
+  (the 25-min event age counts per async hop, so it bounds late retries but is no hard guarantee; Step Functions
+  would chain by success); ADR: only silver and gold use the pandas layer; run durations aligned (5.5 min,
+  10–15 s). Mutation check of the new code (in a separate worktree): 10/10 mutants of the catch-up logic
+  (overwrite guard, skip check, raise on failure, continue after failure, token once, `Delimiter`, trailing
+  slash, sorting, empty listing, `date` key check) and 3/3 CDK mutants (`s3:prefix` condition, target
+  `RetryPolicy`, tourist target) are caught by the tests. After the fixes: `ruff` clean, `pytest` 342 passed,
+  `cdk synth` OK.
