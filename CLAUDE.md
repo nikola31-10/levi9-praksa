@@ -26,8 +26,8 @@ architecture decisions are in `docs/adr/` (`0001`: pandas in Lambda instead of G
 **Orchestration (DP-9):** three EventBridge rules in the stack start the pipeline every day, in **UTC**
 (`aws_events.Rule` has no time zone): 06:00 bronze ingest + bronze tourist, 06:30 silver, 07:00 gold. The
 steps are chained by time, not by success (all idempotent, 30-min gaps). Silver and gold drop events older
-than 25 min on both async hops (rule `RetryPolicy` + Lambda `EventInvokeConfig`), so a late retry never
-overlaps the next step.
+than 25 min on both async hops (rule `RetryPolicy` + Lambda `EventInvokeConfig`); retries normally come after
+1–2 min, so a retried run finishes long before the next step (not a hard guarantee: the age counts per hop).
 
 ## Structure
 
@@ -100,7 +100,7 @@ cdk deploy NikolaDataLakeStack          # from infra/
 cdk destroy NikolaDataLakeStack         # from infra/
 python src/download_sample.py [-n 10] [--date 2022-04-01]
 # Manual run of the bronze ingest Lambda (function name = stack output BronzeIngestFunctionName);
-# the first run takes ~6 min, hence --cli-read-timeout 0
+# the first run takes ~5.5 min, hence --cli-read-timeout 0
 aws cloudformation describe-stacks --stack-name NikolaDataLakeStack --query "Stacks[0].Outputs"
 aws lambda invoke --function-name <BronzeIngestFunctionName> --cli-read-timeout 0 out.json
 # Tourist Lambda for one date (output BronzeTouristFunctionName), then backfill all pollution dates
@@ -112,7 +112,7 @@ python src/backfill_tourist.py --run    # invokes the Lambda per date; existing 
 # Athena query results go to s3://<DataLakeBucketName>/athena-results/ (outside the medallion prefixes).
 # Quality counts: CloudWatch Logs Insights on SilverTransformLogs, filter event = "silver_quality"
 aws lambda invoke --function-name <SilverTransformFunctionName> --cli-read-timeout 0 out.json
-# Gold: run after silver (~10 s, idempotent); check in Athena: SELECT * FROM dp_nikola.city_daily ORDER BY date
+# Gold: run after silver (~10–15 s, idempotent); check in Athena: SELECT * FROM dp_nikola.city_daily ORDER BY date
 # (48 rows). Summary: CloudWatch Logs Insights on GoldTransformLogs, filter event = "gold_summary"
 aws lambda invoke --function-name <GoldTransformFunctionName> --cli-read-timeout 0 out.json
 # After a fresh deploy the bucket name changes: pass the Athena result location per query

@@ -65,7 +65,7 @@ Measured: silver ≈ 81 s at 1 024 MB, gold ≈ 10–15 s at 512 MB (≈ 365 MB 
   separate trigger/permission model next to the Lambdas we already have for bronze. Nothing it offers is
   missing in Lambda for a run of 1–2 minutes.
 - **Rejected:** a second compute model for no gain; Lambda keeps all four steps uniform (same runtime, same
-  layer, same CDK construct, same logging, same tests).
+  CDK construct, same logging, same tests; silver and gold share the pandas layer).
 
 ### SQL in Athena (CTAS / `INSERT INTO`, or dbt on Athena)
 

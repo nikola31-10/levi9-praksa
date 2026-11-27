@@ -909,7 +909,7 @@ def test_each_function_may_be_invoked_only_by_its_own_rule(template):
 @pytest.mark.parametrize("output", ["SilverTransformFunctionName", "GoldTransformFunctionName"])
 def test_transform_retries_never_run_into_the_next_step(template, output):
     # Async invocation: a failed or throttled (reserved concurrency 1) event is retried, but only
-    # within 25 min, so a late silver run never overlaps gold 30 min later.
+    # within 25 min, so a retried silver run normally finishes long before gold 30 min later.
     configs = template.find_resources(
         "AWS::Lambda::EventInvokeConfig",
         {"Properties": {"FunctionName": {"Ref": _function_id(template, output)}}},

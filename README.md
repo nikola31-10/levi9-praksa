@@ -101,13 +101,15 @@ Three EventBridge rules start the steps every day. Rule schedules are always in 
 | `GoldSchedule` | `cron(0 7 * * ? *)` — 07:00 | 09:00 / 10:00 | gold transform |
 
 - The steps are chained **by time**, not by success. Each step finishes well inside its 30-minute window
-  (bronze ≈ 5.5 min on the first run and much less afterwards, silver ≈ 1.5 min, gold ≈ 15 s), and every step
+  (bronze ≈ 5.5 min on the first run and much less afterwards, silver ≈ 1.5 min, gold ≈ 10–15 s), and every step
   is idempotent, so a failed day is repaired by the next run.
 - The tourist step reads its dates from the **source** bucket, not from `bronze/pollution/`, because the ingest
   starts at the same moment and may not have copied them yet.
 - EventBridge invokes the Lambdas asynchronously. For silver and gold, an event older than 25 minutes (late
-  retry or throttled run) is dropped on both hops (EventBridge retry policy and Lambda async config), so a late
-  silver run never overlaps gold.
+  retry or throttled run) is dropped on both hops (EventBridge retry policy and Lambda async config). Retries
+  normally come 1–2 minutes after a failure, so a retried silver run finishes long before gold starts. The age
+  is counted per hop, so a strong overlap guarantee would need chaining by success (e.g. Step Functions), a
+  possible next step.
 - The source data is historical (2022), so a daily run normally copies, fetches and changes nothing; the gold
   table keeps its 48 rows. New source days would be picked up automatically by bronze and silver; gold only
   covers its configured range (`GOLD_DATE_FROM`/`GOLD_DATE_TO` in the stack).
@@ -169,7 +171,7 @@ aws lambda invoke --function-name <BronzeIngestFunctionName> --cli-read-timeout 
 # Bronze: tourist data for all 48 dates (invokes the Lambda per date; existing files are skipped)
 python src/backfill_tourist.py             # dry run: lists the dates
 python src/backfill_tourist.py --run
-# Silver (~1.5 min), then gold (~15 s)
+# Silver (~1.5 min), then gold (~10–15 s)
 aws lambda invoke --function-name <SilverTransformFunctionName> --cli-read-timeout 0 out.json
 aws lambda invoke --function-name <GoldTransformFunctionName> --cli-read-timeout 0 out.json
 ```

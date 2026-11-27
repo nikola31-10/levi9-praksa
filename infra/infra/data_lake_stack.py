@@ -54,7 +54,8 @@ BRONZE_SCHEDULE = events.Schedule.cron(minute="0", hour="6")
 SILVER_SCHEDULE = events.Schedule.cron(minute="30", hour="6")
 GOLD_SCHEDULE = events.Schedule.cron(minute="0", hour="7")
 # A silver/gold event that waited longer than this (retry after a failure, throttled by the
-# reserved concurrency of 1, late delivery) is dropped instead of overlapping the next step.
+# reserved concurrency of 1, late delivery) is dropped. The age counts per hop, so a run that starts
+# late can still reach into the next step's slot in theory; in practice retries come after ~1-2 min.
 TRANSFORM_MAX_EVENT_AGE = Duration.minutes(25)
 TRANSFORM_RETRY_ATTEMPTS = 2  # the Lambda default, made explicit
 
@@ -106,8 +107,10 @@ class DataLakeStack(Stack):
 
         CfnOutput(self, "DataLakeBucketName", value=bucket.bucket_name)
 
-        ingest = self._add_bronze_ingest(bucket)
-        tourist = self._add_bronze_tourist(bucket)
+        # Shared raw data of all interns: only read (ingest) and listed (tourist catch-up).
+        source = s3.Bucket.from_bucket_name(self, "SourceBucket", SOURCE_BUCKET_NAME)
+        ingest = self._add_bronze_ingest(bucket, source)
+        tourist = self._add_bronze_tourist(bucket, source)
         silver = self._add_silver_transform(bucket)
         gold = self._add_gold_transform(bucket)
         self._add_schedules(ingest=ingest, tourist=tourist, silver=silver, gold=gold)
@@ -123,7 +126,7 @@ class DataLakeStack(Stack):
             region=Aws.REGION,
         )
 
-    def _add_bronze_ingest(self, bucket: s3.Bucket) -> lambda_.Function:
+    def _add_bronze_ingest(self, bucket: s3.Bucket, source: s3.IBucket) -> lambda_.Function:
         """Lambda that copies the city's raw files from the source bucket into bronze/."""
         ingest_logs = logs.LogGroup(
             self,
@@ -151,7 +154,6 @@ class DataLakeStack(Stack):
         )
 
         # Least privilege: read only the city's folders of the source, write only into bronze/.
-        source = s3.Bucket.from_bucket_name(self, "SourceBucket", SOURCE_BUCKET_NAME)
         for folder in SOURCE_FOLDERS:
             source.grant_read(ingest, f"{folder}/{CITY_LOCATION}/*")
         bucket.grant_read(ingest, f"{BRONZE_PREFIX}/*")
@@ -160,7 +162,7 @@ class DataLakeStack(Stack):
         CfnOutput(self, "BronzeIngestFunctionName", value=ingest.function_name)
         return ingest
 
-    def _add_bronze_tourist(self, bucket: s3.Bucket) -> lambda_.Function:
+    def _add_bronze_tourist(self, bucket: s3.Bucket, source: s3.IBucket) -> lambda_.Function:
         """Lambda that stores the Tourist API response for a date as bronze/tourist/<date>.json."""
         tourist_logs = logs.LogGroup(
             self,
@@ -215,11 +217,7 @@ class DataLakeStack(Stack):
         tourist.add_to_role_policy(
             iam.PolicyStatement(
                 actions=["s3:ListBucket"],
-                resources=[
-                    s3.Bucket.from_bucket_name(
-                        self, "TouristSourceBucket", SOURCE_BUCKET_NAME
-                    ).bucket_arn
-                ],
+                resources=[source.bucket_arn],
                 conditions={"StringLike": {"s3:prefix": f"pollution/{CITY_LOCATION}/*"}},
             )
         )
