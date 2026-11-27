@@ -148,3 +148,8 @@ Glue database `dp_nikola`.
   validation (now plain `int(os.environ["STATION_ID"])`, set by our own stack), the repeated-measurement /
   repeated-tourist-day checks (silver guarantees uniqueness) and `na_action="ignore"` for a tourist row without a
   city. Kept, as asked: the empty-range checks (`check_rows_in_range`), including the whole-range tourist check.
+- Redeploy after the mentor review (confirmed, `75c7c38`): `cdk diff` changed only `GoldTransformFunction` (its
+  `Code.S3Key` and the removed `CITY_LOCATION` variable); no other resource or IAM change. Rerun (2026-11-27):
+  `gold_summary` at INFO (48 rows, 48 dates, 45 complete days, no day without a source), 0 warnings/errors,
+  10.6 s, 365 MB of 512 MB; Athena `SELECT * FROM dp_nikola.city_daily ORDER BY date` → 48 rows, 48 distinct
+  dates (2022-03-30 – 2022-05-16).
