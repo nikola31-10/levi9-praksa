@@ -15,10 +15,11 @@ measurements from S3 are combined with the Tourist estimation API through the me
 | Source bucket | `levi9-praksa-2026-data` (`pollution/`, `weather/`) — **read-only** |
 | Tourist API token | Secrets Manager `tourist_estimate_token` (`eu-north-1`) |
 | Glue database (silver tables) | `nikola_lviv` (tables `pollution`, `weather`, `tourist`; queryable in Athena) |
+| Glue database (gold table) | `dp_nikola` (table `city_daily`, the DP-13 contract; queryable in Athena) |
 | Stack | Python 3.12, boto3, AWS SDK for pandas (awswrangler), AWS CDK (Python), pytest, ruff |
 
 Before working with the data, read `docs/data-profile.md` (schemas, time zones, duplicates, gaps,
-silver schema, proposed JOIN). The spec of the current task is in `tasks/DP-<number>.md`.
+silver and gold schemas, proposed JOIN). The spec of the current task is in `tasks/DP-<number>.md`.
 
 ## Structure
 
@@ -42,10 +43,20 @@ silver schema, proposed JOIN). The spec of the current task is in `tasks/DP-<num
     Glue table. pandas/awswrangler come from the official AWS SDK for pandas layer
     (`AWSSDKPandas-Python312:32`), never from the asset. In Lambda the handler imports its siblings as
     `transforms`/`tourist`/`quality`, so `pyproject.toml` puts `src/silver_transform` on the pytest path.
+  - `gold_transform/` — Lambda that rebuilds `gold/city_daily/` (one row = one city and local day,
+    2022-03-30 – 2022-05-16 → 48 rows) from the three silver tables, read straight from S3 with
+    `wr.s3.read_parquet`. Pure, unit-tested `city_daily.py`: `GOLD_SCHEMA` (the 15-column contract for DP-13:
+    names, order, Glue types), daily pollution/weather aggregates joined on `date`, Lviv tourists joined by
+    NFC city name, a date spine so every date has a row, no rounding. `handler.py` fails before writing on a
+    missing/empty silver table or no Lviv tourist row in the range (uniqueness is silver's guarantee and is
+    not re-checked), logs one JSON `gold_summary`
+    line (counts only) and writes one unpartitioned Parquet dataset with
+    `wr.s3.to_parquet(dataset=True, mode="overwrite", database="dp_nikola", table="city_daily",
+    dtype=GOLD_SCHEMA)`. Same pandas layer; `src/gold_transform` is on the pytest path as well.
 - `tests/` — tests for the code in `src/` (unit tests for pure functions, moto for S3/Secrets Manager/Glue).
 - `infra/` — CDK app: stack `NikolaDataLakeStack` (`infra/infra/data_lake_stack.py`) with the S3
-  data lake bucket (`bronze/`, `silver/`, `gold/`), the Glue database, and the bronze ingest, bronze tourist
-  and silver transform Lambdas; tests in `infra/tests/unit/`.
+  data lake bucket (`bronze/`, `silver/`, `gold/`), the Glue databases `nikola_lviv` (silver) and `dp_nikola`
+  (gold), and the bronze ingest, bronze tourist, silver transform and gold transform Lambdas; tests in `infra/tests/unit/`.
 - `pyproject.toml` (root) — ruff and pytest configuration; a single `.venv/` in the repo root.
 - `infra/requirements-dev.txt` pins awswrangler/pandas/pyarrow/numpy to the versions inside the pandas
   layer; update both together.
@@ -81,6 +92,9 @@ python src/backfill_tourist.py --run    # invokes the Lambda per date; existing 
 # Athena query results go to s3://<DataLakeBucketName>/athena-results/ (outside the medallion prefixes).
 # Quality counts: CloudWatch Logs Insights on SilverTransformLogs, filter event = "silver_quality"
 aws lambda invoke --function-name <SilverTransformFunctionName> --cli-read-timeout 0 out.json
+# Gold: run after silver (~10 s, idempotent); check in Athena: SELECT * FROM dp_nikola.city_daily ORDER BY date
+# (48 rows). Summary: CloudWatch Logs Insights on GoldTransformLogs, filter event = "gold_summary"
+aws lambda invoke --function-name <GoldTransformFunctionName> --cli-read-timeout 0 out.json
 ```
 
 `ruff check .`, `ruff format --check .` and `pytest` must pass before every commit.
@@ -99,7 +113,7 @@ aws lambda invoke --function-name <SilverTransformFunctionName> --cli-read-timeo
 - Run `cdk deploy` and `cdk destroy` only after the user confirms.
 - The AWS account is **shared with other interns** (e.g. their `DataLakeStack`, `StorageStack`,
   `TouristApiStack`, Glue databases `dp_*`, `levi9_*`, `silver`). Our stacks are prefixed `Nikola` and our
-  Glue database is `nikola_lviv`; before deploy/destroy run `cdk diff` and stop if the diff changes or
+  Glue databases are `nikola_lviv` (silver) and `dp_nikola` (gold); before deploy/destroy run `cdk diff` and stop if the diff changes or
   deletes (`[-]`/`[~]`) resources that are not ours.
 - IAM is least privilege per Lambda: only the prefixes/Glue database it needs, explicit actions
   (no `glue:*`; plain `s3:PutObject`/`s3:DeleteObject` where `grant_put`/`grant_delete` would be wider).
@@ -128,4 +142,6 @@ aws lambda invoke --function-name <SilverTransformFunctionName> --cli-read-timeo
 - The Tourist API randomly returns `503` → retry with backoff is mandatory.
 - Silver drops bad rows instead of failing, so always check the `silver_quality` log line: only
   `duplicate` is expected (every hour arrives in two files); any other reason is logged as `WARNING`.
+- Gold has no rounding: pandas and Athena can differ in the last digits of an average (≈1e-14), so compare
+  gold numbers (e.g. across cities in DP-13) with a tolerance, not with `=`.
 - Windows console: force UTF-8 output (city name `Iași`).

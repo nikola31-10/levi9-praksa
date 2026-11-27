@@ -1,4 +1,19 @@
-# DP-7 todo (details in `tasks/plan.md`)
+# DP-8 todo (details in `tasks/plan.md`)
+
+- [x] 0. Check in the shared account that the Glue database `dp_nikola` is free — free (2026-11-26)
+- [x] 1. `daily_pollution` / `daily_weather` — red → green (`DP-8: Add daily pollution and weather aggregates`)
+- [x] 2. `daily_tourists` / `build_city_daily` — red → green (`DP-8: Build city_daily rows with tourist join and gold metrics`)
+- [x] Checkpoint A: suite green, 48 rows from the real silver shown to the user (approved)
+- [x] 3. Gold handler (moto S3 + Glue) — red → green (`DP-8: Add gold transform Lambda handler`)
+- [x] 4. CDK: Glue DB `dp_nikola`, gold Lambda, IAM — red → green (`DP-8: Add gold transform Lambda and dp_nikola database to data lake stack`)
+- [x] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user (approved)
+- [x] 5. `cdk diff` → deploy → invoke → Athena checks (with confirmation) — 48 rows / 48 dates, schema = contract
+- [x] 6. Docs in English (`CLAUDE.md`, `docs/data-profile.md`, `tasks/DP-8.md`) (`DP-8: Update docs after gold table`)
+- [ ] 7. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer
+
+---
+
+# DP-7 todo (archive)
 
 - [x] 1. `quality.py` — red → green (`DP-7: Add shared data quality checks`)
 - [x] 2. Bad-row tests for pollution, weather and tourist — written first, shown red (committed with 3 and 4)
@@ -10,7 +25,7 @@
 - [x] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user (approved)
 - [x] 7. `cdk diff` → deploy → invoke → CloudWatch + Athena checks (with confirmation) — all as expected
 - [x] 8. Docs in English (`DP-7: Update docs after silver tourist and quality checks`)
-- [x] 9. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer — review fixes committed, branch pushed; PR opened by the user
+- [x] 9. `/agent-skills:review` + report, push, PR to `develop` with the control-question answer — review fixes committed, branch pushed; PR #6 merged
 
 ---
 

@@ -97,8 +97,8 @@ Move the tourist data into silver and add data quality checks, so that bad data 
 - [x] Tests contain at least one deliberately bad row for each source, written (and shown failing) before the checks.
 - [x] Least-privilege IAM for the new tourist paths; `cdk diff` touches only our resources.
 - [x] `ruff check`, `ruff format --check` and `pytest` pass.
-- [ ] Commit messages are `DP-7: ...`; the PR to `develop` is open with the review report and the control-question answer.
-      *(Ticked in the first commit of the next ticket, once the PR is open.)*
+- [x] Commit messages are `DP-7: ...`; the PR to `develop` is open with the review report and the control-question answer.
+      *(PR #6, approved by the mentor and merged into `develop`.)*
 
 ## Result
 
