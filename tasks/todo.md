@@ -1,8 +1,8 @@
 # DP-9 todo (details in `tasks/plan.md`)
 
 - [x] 1. Spec, plan, todo + tick DP-8 (`DP-9: Add DP-9 spec and plan`)
-- [ ] 2. Tourist catch-up mode for events without `date` — red → green (`DP-9: Fetch missing tourist dates when invoked without a date`)
-- [ ] Checkpoint A: suite green, scheduled-event test output shown to the user
+- [x] 2. Tourist catch-up mode for events without `date` — red → green (`DP-9: Fetch missing tourist dates when invoked without a date`)
+- [x] Checkpoint A: suite green (329 passed), scheduled-event test output shown to the user
 - [ ] 3. CDK: tourist source listing IAM, env vars, timeout — red → green (`DP-9: Let the tourist Lambda list source dates`)
 - [ ] 4. CDK: three EventBridge rules (06:00 / 06:30 / 07:00 UTC) — red → green (`DP-9: Add EventBridge schedules for bronze, silver and gold`)
 - [ ] Checkpoint B: `cdk synth`, `security-and-hardening` pass, review with the user
