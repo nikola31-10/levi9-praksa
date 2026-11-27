@@ -216,7 +216,8 @@ def test_other_locations_are_not_read(aws):
     assert summary["files"] == 2
 
 
-def test_handler_processes_configured_datasets_from_env(aws, monkeypatch):
+def test_handler_processes_configured_datasets_from_env(aws, monkeypatch, scheduled_event):
+    # Started by the daily EventBridge rule: the handler ignores the event.
     _bronze_pollution(aws)
     _bronze_weather(aws)
     monkeypatch.setenv("DATA_LAKE_BUCKET", BUCKET)
@@ -227,7 +228,7 @@ def test_handler_processes_configured_datasets_from_env(aws, monkeypatch):
     monkeypatch.setenv("SILVER_PREFIX", "silver")
     monkeypatch.setenv("GLUE_DATABASE", DATABASE)
 
-    result = silver.handler({}, None)
+    result = silver.handler(scheduled_event, None)
 
     assert {dataset: (r["files"], r["rows_out"]) for dataset, r in result.items()} == {
         "pollution": (2, 1),

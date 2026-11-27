@@ -1,6 +1,8 @@
 from pathlib import Path
 
 from aws_cdk import ArnFormat, Aws, CfnOutput, Duration, RemovalPolicy, Stack
+from aws_cdk import aws_events as events
+from aws_cdk import aws_events_targets as targets
 from aws_cdk import aws_glue as glue
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
@@ -44,6 +46,17 @@ GOLD_COUNTRY = "Ukraine"
 GOLD_STATION_ID = CITY_LOCATION.split(" - ", 1)[0]  # "1979 - Zelena 27, ..." → "1979"
 GOLD_DATE_FROM = "2022-03-30"
 GOLD_DATE_TO = "2022-05-16"
+
+# Orchestration (DP-9): one daily rule per layer. aws_events.Rule cron is always UTC (no time
+# zone option): 06:00 UTC = 08:00 in Lviv in winter (UTC+2), 09:00 in summer (UTC+3). The steps
+# are chained by time; every step is idempotent and finishes well inside its 30 min window.
+BRONZE_SCHEDULE = events.Schedule.cron(minute="0", hour="6")
+SILVER_SCHEDULE = events.Schedule.cron(minute="30", hour="6")
+GOLD_SCHEDULE = events.Schedule.cron(minute="0", hour="7")
+# A silver/gold event that waited longer than this (retry after a failure, throttled by the
+# reserved concurrency of 1, late delivery) is dropped instead of overlapping the next step.
+TRANSFORM_MAX_EVENT_AGE = Duration.minutes(25)
+TRANSFORM_RETRY_ATTEMPTS = 2  # the Lambda default, made explicit
 
 SRC_DIR = Path(__file__).resolve().parents[2] / "src"
 BRONZE_INGEST_CODE = SRC_DIR / "bronze_ingest"
@@ -93,10 +106,11 @@ class DataLakeStack(Stack):
 
         CfnOutput(self, "DataLakeBucketName", value=bucket.bucket_name)
 
-        self._add_bronze_ingest(bucket)
-        self._add_bronze_tourist(bucket)
-        self._add_silver_transform(bucket)
-        self._add_gold_transform(bucket)
+        ingest = self._add_bronze_ingest(bucket)
+        tourist = self._add_bronze_tourist(bucket)
+        silver = self._add_silver_transform(bucket)
+        gold = self._add_gold_transform(bucket)
+        self._add_schedules(ingest=ingest, tourist=tourist, silver=silver, gold=gold)
 
     def _glue_arn(self, resource: str, resource_name: str | None = None) -> str:
         """Glue ARN with ${AWS::AccountId}/${AWS::Region}, so the account stays out of policies."""
@@ -109,7 +123,7 @@ class DataLakeStack(Stack):
             region=Aws.REGION,
         )
 
-    def _add_bronze_ingest(self, bucket: s3.Bucket) -> None:
+    def _add_bronze_ingest(self, bucket: s3.Bucket) -> lambda_.Function:
         """Lambda that copies the city's raw files from the source bucket into bronze/."""
         ingest_logs = logs.LogGroup(
             self,
@@ -144,8 +158,9 @@ class DataLakeStack(Stack):
         bucket.grant_put(ingest, f"{BRONZE_PREFIX}/*")
 
         CfnOutput(self, "BronzeIngestFunctionName", value=ingest.function_name)
+        return ingest
 
-    def _add_bronze_tourist(self, bucket: s3.Bucket) -> None:
+    def _add_bronze_tourist(self, bucket: s3.Bucket) -> lambda_.Function:
         """Lambda that stores the Tourist API response for a date as bronze/tourist/<date>.json."""
         tourist_logs = logs.LogGroup(
             self,
@@ -210,8 +225,9 @@ class DataLakeStack(Stack):
         )
 
         CfnOutput(self, "BronzeTouristFunctionName", value=tourist.function_name)
+        return tourist
 
-    def _add_silver_transform(self, bucket: s3.Bucket) -> None:
+    def _add_silver_transform(self, bucket: s3.Bucket) -> lambda_.Function:
         """Lambda that rebuilds silver/<dataset>/ Parquet tables and their Glue catalog entries."""
         # Created here so `cdk destroy` removes it (Glue drops the tables awswrangler registered).
         glue.CfnDatabase(
@@ -296,8 +312,9 @@ class DataLakeStack(Stack):
         )
 
         CfnOutput(self, "SilverTransformFunctionName", value=transform.function_name)
+        return transform
 
-    def _add_gold_transform(self, bucket: s3.Bucket) -> None:
+    def _add_gold_transform(self, bucket: s3.Bucket) -> lambda_.Function:
         """Lambda that rebuilds gold/city_daily/ and its Glue table from the silver tables."""
         # Our own database for the gold table (dp_<name>, the name DP-13 expects); created here so
         # `cdk destroy` removes it together with the table awswrangler registers in it.
@@ -376,3 +393,48 @@ class DataLakeStack(Stack):
         )
 
         CfnOutput(self, "GoldTransformFunctionName", value=transform.function_name)
+        return transform
+
+    def _add_schedules(
+        self,
+        *,
+        ingest: lambda_.Function,
+        tourist: lambda_.Function,
+        silver: lambda_.Function,
+        gold: lambda_.Function,
+    ) -> None:
+        """Daily EventBridge rules: bronze 06:00, silver 06:30, gold 07:00 UTC.
+
+        The targets get the scheduled event unchanged: it has no "date", so the tourist Lambda runs
+        its catch-up; the other handlers ignore the event. Each target adds a lambda:InvokeFunction
+        permission limited to its own rule.
+        """
+        events.Rule(
+            self,
+            "BronzeSchedule",
+            description="Daily 06:00 UTC: bronze ingest + tourist catch-up",
+            schedule=BRONZE_SCHEDULE,
+            targets=[targets.LambdaFunction(ingest), targets.LambdaFunction(tourist)],
+        )
+        for construct_id, schedule, function, when in (
+            ("SilverSchedule", SILVER_SCHEDULE, silver, "06:30 UTC: silver transform"),
+            ("GoldSchedule", GOLD_SCHEDULE, gold, "07:00 UTC: gold transform"),
+        ):
+            # Both hops of an async invocation: EventBridge -> Lambda (RetryPolicy) and the
+            # Lambda's own async queue (EventInvokeConfig).
+            function.configure_async_invoke(
+                max_event_age=TRANSFORM_MAX_EVENT_AGE, retry_attempts=TRANSFORM_RETRY_ATTEMPTS
+            )
+            events.Rule(
+                self,
+                construct_id,
+                description=f"Daily {when}",
+                schedule=schedule,
+                targets=[
+                    targets.LambdaFunction(
+                        function,
+                        max_event_age=TRANSFORM_MAX_EVENT_AGE,
+                        retry_attempts=TRANSFORM_RETRY_ATTEMPTS,
+                    )
+                ],
+            )

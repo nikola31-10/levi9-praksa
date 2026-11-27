@@ -817,3 +817,117 @@ def test_silver_function_cannot_touch_gold(template):
         for resource in _resources(statement):
             assert f"/{GOLD_PREFIX}/" not in resource
             assert GOLD_DATABASE not in resource
+
+
+# --- Orchestration: daily EventBridge schedules (DP-9) ---
+
+# aws_events.Rule cron expressions are always UTC (no time zone option).
+BRONZE_CRON = "cron(0 6 * * ? *)"  # 06:00 UTC
+SILVER_CRON = "cron(30 6 * * ? *)"  # 06:30 UTC
+GOLD_CRON = "cron(0 7 * * ? *)"  # 07:00 UTC
+
+
+def _function_id(template: assertions.Template, output: str) -> str:
+    [exported] = template.find_outputs(output).values()
+    return exported["Value"]["Ref"]
+
+
+def _rules(template: assertions.Template) -> dict[str, dict]:
+    return template.find_resources("AWS::Events::Rule")
+
+
+def _rule_by_schedule(template: assertions.Template, expression: str) -> tuple[str, dict]:
+    [(rule_id, rule)] = [
+        (rule_id, rule)
+        for rule_id, rule in _rules(template).items()
+        if rule["Properties"].get("ScheduleExpression") == expression
+    ]
+    return rule_id, rule
+
+
+def _target_function_ids(rule: dict) -> set[str]:
+    return {target["Arn"]["Fn::GetAtt"][0] for target in rule["Properties"]["Targets"]}
+
+
+def test_exactly_three_schedules(template):
+    template.resource_count_is("AWS::Events::Rule", 3)
+    expressions = {r["Properties"]["ScheduleExpression"] for r in _rules(template).values()}
+    assert expressions == {BRONZE_CRON, SILVER_CRON, GOLD_CRON}
+
+
+@pytest.mark.parametrize(
+    "expression, outputs",
+    [
+        (BRONZE_CRON, {"BronzeIngestFunctionName", "BronzeTouristFunctionName"}),
+        (SILVER_CRON, {"SilverTransformFunctionName"}),
+        (GOLD_CRON, {"GoldTransformFunctionName"}),
+    ],
+    ids=["bronze-0600", "silver-0630", "gold-0700"],
+)
+def test_schedule_starts_exactly_its_layer(template, expression, outputs):
+    _, rule = _rule_by_schedule(template, expression)
+    assert rule["Properties"]["State"] == "ENABLED"
+    assert _target_function_ids(rule) == {_function_id(template, o) for o in outputs}
+
+
+def test_schedules_pass_the_scheduled_event_unchanged(template):
+    # No Input/InputPath/InputTransformer: the tourist Lambda runs its catch-up only when the
+    # event has no "date" key, and the other handlers ignore the event.
+    for rule in _rules(template).values():
+        for target in rule["Properties"]["Targets"]:
+            assert set(target) <= {"Arn", "Id", "RetryPolicy"}
+
+
+def test_schedules_use_the_default_bus_and_generated_names(template):
+    # Generated names start with the stack name, so they are unique in the shared account.
+    for rule in _rules(template).values():
+        assert "Name" not in rule["Properties"]
+        assert "EventBusName" not in rule["Properties"]
+        assert "EventPattern" not in rule["Properties"]
+
+
+def test_each_function_may_be_invoked_only_by_its_own_rule(template):
+    permissions = template.find_resources(
+        "AWS::Lambda::Permission", {"Properties": {"Principal": "events.amazonaws.com"}}
+    )
+    granted = {
+        (
+            p["Properties"]["FunctionName"]["Fn::GetAtt"][0],
+            p["Properties"]["SourceArn"]["Fn::GetAtt"][0],
+        )
+        for p in permissions.values()
+    }
+    assert all(p["Properties"]["Action"] == "lambda:InvokeFunction" for p in permissions.values())
+    expected = set()
+    for expression in (BRONZE_CRON, SILVER_CRON, GOLD_CRON):
+        rule_id, rule = _rule_by_schedule(template, expression)
+        expected |= {(function_id, rule_id) for function_id in _target_function_ids(rule)}
+    assert len(permissions) == 4
+    assert granted == expected
+
+
+@pytest.mark.parametrize("output", ["SilverTransformFunctionName", "GoldTransformFunctionName"])
+def test_transform_retries_never_run_into_the_next_step(template, output):
+    # Async invocation: a failed or throttled (reserved concurrency 1) event is retried, but only
+    # within 25 min, so a late silver run never overlaps gold 30 min later.
+    configs = template.find_resources(
+        "AWS::Lambda::EventInvokeConfig",
+        {"Properties": {"FunctionName": {"Ref": _function_id(template, output)}}},
+    )
+    [config] = configs.values()
+    assert config["Properties"]["MaximumEventAgeInSeconds"] == 25 * 60
+    assert config["Properties"]["MaximumRetryAttempts"] == 2
+    assert config["Properties"]["Qualifier"] == "$LATEST"
+
+
+@pytest.mark.parametrize("expression", [SILVER_CRON, GOLD_CRON])
+def test_transform_rule_delivery_is_not_retried_into_the_next_step(template, expression):
+    # Same 25 min on the EventBridge -> Lambda hop (EventBridge's default would be 24 h).
+    _, rule = _rule_by_schedule(template, expression)
+    [target] = rule["Properties"]["Targets"]
+    assert target["RetryPolicy"] == {"MaximumEventAgeInSeconds": 25 * 60, "MaximumRetryAttempts": 2}
+
+
+def test_only_silver_and_gold_limit_event_age(template):
+    # Bronze keeps the Lambda defaults: both bronze steps skip what already exists.
+    template.resource_count_is("AWS::Lambda::EventInvokeConfig", 2)

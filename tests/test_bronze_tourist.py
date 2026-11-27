@@ -448,19 +448,6 @@ def test_denied_existence_check_is_an_error_not_a_missing_file(aws, monkeypatch)
 SOURCE_BUCKET = "source-bucket"
 LOCATION = "1979 - Zelena 27, Lviv, Ukraine"
 
-# What a scheduled aws_events.Rule sends to its Lambda target (no custom input).
-SCHEDULED_EVENT = {
-    "version": "0",
-    "id": "53dc4d37-cffa-4f76-80c9-8b7d4a4d2eaa",
-    "detail-type": "Scheduled Event",
-    "source": "aws.events",
-    "account": "000000000000",
-    "time": "2026-11-28T06:00:00Z",
-    "region": REGION,
-    "resources": ["arn:aws:events:eu-north-1:000000000000:rule/bronze-schedule"],
-    "detail": {},
-}
-
 
 @pytest.fixture
 def source(aws, monkeypatch):
@@ -493,8 +480,11 @@ def test_source_dates_are_unique_chronological_and_only_our_location(source):
     ]
 
 
-@pytest.mark.parametrize("event", [SCHEDULED_EVENT, {}], ids=["eventbridge", "empty"])
-def test_event_without_date_fetches_only_missing_dates(source, monkeypatch, event):
+@pytest.mark.parametrize("eventbridge", [True, False], ids=["eventbridge", "empty"])
+def test_event_without_date_fetches_only_missing_dates(
+    source, monkeypatch, scheduled_event, eventbridge
+):
+    event = scheduled_event if eventbridge else {}
     source.put_object(Bucket=BUCKET, Key=_tourist_key("2022-04-01"), Body=b"old")
     api = _install(monkeypatch, FakeApi(_body("2022-03-31"), _body("2022-04-02")))
 
@@ -518,30 +508,32 @@ def test_event_without_date_fetches_only_missing_dates(source, monkeypatch, even
     assert get(Bucket=BUCKET, Key=_tourist_key("2022-04-01"))["Body"].read() == b"old"
 
 
-def test_catch_up_with_nothing_missing_does_not_read_the_token(source, monkeypatch):
+def test_catch_up_with_nothing_missing_does_not_read_the_token(
+    source, monkeypatch, scheduled_event
+):
     for date in ("2022-03-31", "2022-04-01", "2022-04-02"):
         source.put_object(Bucket=BUCKET, Key=_tourist_key(date), Body=b"old")
     api = _install(monkeypatch, FakeApi())
     monkeypatch.setattr(tourist, "get_token", lambda *a: pytest.fail("token must not be read"))
 
-    result = tourist.handler(SCHEDULED_EVENT, None)
+    result = tourist.handler(scheduled_event, None)
 
     assert result == {"dates": 3, "written": [], "skipped": 3, "failed": []}
     assert api.requests == []
 
 
-def test_catch_up_reads_the_token_once(source, monkeypatch):
+def test_catch_up_reads_the_token_once(source, monkeypatch, scheduled_event):
     calls = []
     real_get_token = tourist.get_token
     monkeypatch.setattr(tourist, "get_token", lambda *a: calls.append(a) or real_get_token(*a))
     _install(monkeypatch, FakeApi(*(_body(d) for d in ("2022-03-31", "2022-04-01", "2022-04-02"))))
 
-    assert len(tourist.handler(SCHEDULED_EVENT, None)["written"]) == 3
+    assert len(tourist.handler(scheduled_event, None)["written"]) == 3
     assert len(calls) == 1
 
 
 def test_failing_date_does_not_stop_the_others_and_fails_the_run(
-    source, monkeypatch, sleeps, caplog
+    source, monkeypatch, sleeps, caplog, scheduled_event
 ):
     caplog.set_level("DEBUG")
     _install(
@@ -554,7 +546,7 @@ def test_failing_date_does_not_stop_the_others_and_fails_the_run(
     )
 
     with pytest.raises(tourist.TouristApiError) as exc:
-        tourist.handler(SCHEDULED_EVENT, None)
+        tourist.handler(scheduled_event, None)
 
     assert "2022-04-01" in str(exc.value)
     assert "1 of 3" in str(exc.value)
@@ -566,12 +558,12 @@ def test_failing_date_does_not_stop_the_others_and_fails_the_run(
     assert TOKEN not in caplog.text
 
 
-def test_catch_up_without_source_dates_fails(source, monkeypatch):
+def test_catch_up_without_source_dates_fails(source, monkeypatch, scheduled_event):
     monkeypatch.setenv("CITY_LOCATION", "9999 - Nowhere")
     api = _install(monkeypatch, FakeApi())
 
     with pytest.raises(ValueError, match="no pollution dates"):
-        tourist.handler(SCHEDULED_EVENT, None)
+        tourist.handler(scheduled_event, None)
 
     assert api.requests == []
 

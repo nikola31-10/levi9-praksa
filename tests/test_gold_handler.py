@@ -310,7 +310,8 @@ def test_failed_run_keeps_the_previous_gold_table(aws):
 # --- handler (configuration from the environment) ----------------------------------------------
 
 
-def test_handler_reads_its_configuration_from_env(aws, monkeypatch):
+def test_handler_reads_its_configuration_from_env(aws, monkeypatch, scheduled_event):
+    # Started by the daily EventBridge rule: the handler ignores the event.
     _seed_silver()
     env = {
         "DATA_LAKE_BUCKET": BUCKET,
@@ -327,7 +328,7 @@ def test_handler_reads_its_configuration_from_env(aws, monkeypatch):
     for name, value in env.items():
         monkeypatch.setenv(name, value)
 
-    result = gold.handler({}, None)
+    result = gold.handler(scheduled_event, None)
 
     assert result["rows"] == 2
     table = _read_gold()
