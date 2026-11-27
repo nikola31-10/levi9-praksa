@@ -306,8 +306,9 @@ def test_tourist_function_runtime_and_limits(template):
     props = _tourist_function(template)["Properties"]
     assert props["Runtime"] == "python3.12"
     assert props["Handler"] == "handler.handler"
-    # Worst case: 4 attempts x 10 s HTTP timeout + 7 s backoff = 47 s.
-    assert props["Timeout"] == 90
+    # One date: worst case 4 attempts x 10 s HTTP timeout + 7 s backoff = 47 s. A catch-up run
+    # (scheduled, no date) may fetch all 48 dates after a deploy from zero: Lambda maximum.
+    assert props["Timeout"] == 900
     assert props["MemorySize"] == 128
 
 
@@ -319,6 +320,8 @@ def test_tourist_function_gets_config_but_never_the_token(template):
         "BRONZE_PREFIX": BRONZE_PREFIX,
         "TOURIST_API_URL": TOURIST_API_URL,
         "TOURIST_SECRET_NAME": TOURIST_SECRET_NAME,
+        "SOURCE_BUCKET": SOURCE_BUCKET_NAME,
+        "CITY_LOCATION": CITY_LOCATION,
     }
 
 
@@ -387,18 +390,31 @@ def test_tourist_writes_only_tourist_prefix(template):
             assert resource.endswith(TOURIST_OBJECTS)
 
 
+def _touches_source(statement: dict) -> bool:
+    return any(SOURCE_BUCKET_NAME in r for r in _resources(statement))
+
+
+def test_tourist_may_only_list_the_city_pollution_folder_of_source(template):
+    # Catch-up mode reads the dates from the source day folders: list only, one prefix.
+    [statement] = [s for s in _tourist_statements(template) if _touches_source(s)]
+    assert statement["Effect"] == "Allow"
+    assert _as_list(statement["Action"]) == ["s3:ListBucket"]
+    [resource] = _resources(statement)
+    assert resource.endswith(f':::{SOURCE_BUCKET_NAME}"]]}}')  # the bucket, no object ARN
+    assert statement["Condition"] == {"StringLike": {"s3:prefix": f"pollution/{CITY_LOCATION}/*"}}
+
+
 def test_tourist_object_access_is_limited_to_tourist_prefix(template):
     bucket_id = _template_bucket_id(template)
     s3_resources = [
         r
         for s in _tourist_statements(template)
-        if any(a.startswith("s3:") for a in _as_list(s["Action"]))
+        if any(a.startswith("s3:") for a in _as_list(s["Action"])) and not _touches_source(s)
         for r in _resources(s)
     ]
     assert s3_resources
     for resource in s3_resources:
-        assert bucket_id in resource  # never the source bucket
-        assert SOURCE_BUCKET_NAME not in resource
+        assert bucket_id in resource
     object_resources = [r for r in s3_resources if r.endswith('/*"]]}')]
     assert object_resources
     assert all(r.endswith(TOURIST_OBJECTS) for r in object_resources)

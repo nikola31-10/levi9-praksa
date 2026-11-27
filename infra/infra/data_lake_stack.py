@@ -159,9 +159,11 @@ class DataLakeStack(Stack):
             runtime=lambda_.Runtime.PYTHON_3_12,
             handler="handler.handler",
             code=lambda_.Code.from_asset(str(BRONZE_TOURIST_CODE), exclude=ASSET_EXCLUDE),
-            # 4 attempts with a 10 s per-socket-operation timeout + 7 s backoff ≈ 47 s in the usual
-            # worst case; 90 s leaves margin for a slow, trickling response.
-            timeout=Duration.seconds(90),
+            # One date: 4 attempts with a 10 s per-socket-operation timeout + 7 s backoff ≈ 47 s in
+            # the usual worst case. The scheduled catch-up (no date) fetches every missing date —
+            # all 48 after a deploy from zero (~1 min normally) — so it gets the Lambda maximum; a
+            # run cut short keeps what it wrote and the next run continues.
+            timeout=Duration.minutes(15),
             memory_size=128,
             # Only the secret's name; the token is read from Secrets Manager at runtime.
             environment={
@@ -169,6 +171,8 @@ class DataLakeStack(Stack):
                 "BRONZE_PREFIX": BRONZE_PREFIX,
                 "TOURIST_API_URL": TOURIST_API_URL,
                 "TOURIST_SECRET_NAME": TOURIST_SECRET_NAME,
+                "SOURCE_BUCKET": SOURCE_BUCKET_NAME,
+                "CITY_LOCATION": CITY_LOCATION,
             },
             log_group=tourist_logs,
         )
@@ -190,6 +194,20 @@ class DataLakeStack(Stack):
         tourist_objects = f"{BRONZE_PREFIX}/tourist/*"
         bucket.grant_read(tourist, tourist_objects)
         bucket.grant_put(tourist, tourist_objects)
+        # Catch-up reads the dates from the source's day folders (not from bronze/pollution/, which
+        # the ingest started at the same moment may not have filled yet): list only, only the
+        # city's pollution folder, no object read or write.
+        tourist.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["s3:ListBucket"],
+                resources=[
+                    s3.Bucket.from_bucket_name(
+                        self, "TouristSourceBucket", SOURCE_BUCKET_NAME
+                    ).bucket_arn
+                ],
+                conditions={"StringLike": {"s3:prefix": f"pollution/{CITY_LOCATION}/*"}},
+            )
+        )
 
         CfnOutput(self, "BronzeTouristFunctionName", value=tourist.function_name)
 
