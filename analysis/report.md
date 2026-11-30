@@ -3,9 +3,9 @@
 **Data:** 48 days (30 March – 16 May 2022), one row per day in `dp_nikola.city_daily`. Visitors are daily
 Tourist API estimates; air quality comes from one sensor (station 1979, Zelena 27); weather is a daily average.
 
-> **Read this first.** The air sensor reported **the same value every hour of all 48 days** (PM2.5 28.43 µg/m³,
-> PM10 40.4 µg/m³). The data **cannot tell** whether visitors, weekends or weather change the air: "no
-> difference" below describes the sensor feed, not the real air in Lviv.
+> **Read this first.** The air sensor reported **the same value in every measured hour of all 48 days** (PM2.5
+> 28.43 µg/m³, PM10 40.4 µg/m³; `docs/data-profile.md` §4.1). The data **cannot tell** whether visitors,
+> weekends or weather change the air: "no difference" below describes the sensor feed, not the real air.
 
 ## 1. Which days had the most visitors, and what was the air like?
 
@@ -28,9 +28,11 @@ Tourist API estimates; air quality comes from one sensor (station 1979, Zelena 2
 
 ## 3. How did things change over the period?
 
-- **Visitors rose** from 23 020 to 31 062 per day (week of 4 April → week of 9 May, **+35 %**) while the weekly
-  temperature went from 7.7 to 13.6 °C. *(6 full weeks = 42 days.)* Busier days tend to be warmer, but only
-  moderately (correlation 0.40 of a possible 1). *(48 days.)*
+- **Visitors rose every week**, from 23 020 to 31 062 per day (week of 4 April → week of 9 May, **+35 %**).
+  *(6 full weeks = 42 days.)*
+- **It got warmer, but not in step:** 7.7 → 13.6 °C over the same weeks, yet it cooled to 5.2 °C in mid-April
+  while visitors kept rising, and weekends were cooler than weekdays but busier. Overall busier days are only
+  moderately warmer (correlation 0.40 of a possible 1). *(48 days.)*
 - **Air quality stayed flat** at 28.43 µg/m³. *(48 days.)*
 - The first week has 5 days; the last point (16 May) is **one Monday**, so its lower value is not a drop.
 

@@ -205,7 +205,7 @@ python analysis/make_charts.py                 # results/*.csv -> analysis/chart
 
 `run_queries.py` reads the bucket name from the stack output `DataLakeBucketName` and passes
 `s3://<bucket>/athena-results/` per query, so the `primary` workgroup is not changed. `--verify` recomputes every
-answer in pandas from the whole table and fails on any difference.
+column of every query in pandas from the whole table and saves the CSVs only if everything matches.
 
 ## Delete everything
 

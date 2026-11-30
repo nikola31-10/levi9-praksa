@@ -9,6 +9,7 @@ Usage:
     python analysis/make_charts.py
 """
 
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -166,7 +167,17 @@ def weekly_chart(weekly: pd.DataFrame) -> Path:
         (tourists, "avg_tourists", COLORS["weekday"], "Average tourists per day, by week"),
         (temperature, "avg_temperature", TEXT_MUTED, "Average temperature (°C), by week"),
     ):
-        ax.plot(range(len(weekly)), weekly[column], color=color, linewidth=2, zorder=2)
+        # Solid line between full weeks; a segment that touches a partial week is dotted, so a
+        # 1-day "week" does not read as a real drop or jump.
+        for i in range(len(weekly) - 1):
+            ax.plot(
+                [i, i + 1],
+                weekly[column].iloc[i : i + 2],
+                color=color,
+                linewidth=2,
+                linestyle=":" if partial[i] or partial[i + 1] else "-",
+                zorder=2,
+            )
         ax.scatter(
             [i for i in range(len(weekly)) if not partial[i]],
             weekly.loc[~partial, column],
@@ -191,7 +202,9 @@ def weekly_chart(weekly: pd.DataFrame) -> Path:
     tourists.yaxis.set_major_formatter(thousands)
     tourists.set_ylim(0, weekly["avg_tourists"].max() * 1.15)
     tourists.legend(loc="lower right")
-    temperature.set_ylim(0, weekly["avg_temperature"].max() * 1.25)
+    temperature.set_ylim(
+        min(0, weekly["avg_temperature"].min()), weekly["avg_temperature"].max() * 1.25
+    )
     temperature.set_xticks(range(len(weekly)), labels)
     temperature.set_xlabel("Week starting (Monday) · days of data in the week")
     fig.tight_layout()
@@ -224,6 +237,7 @@ def report_numbers(daily: pd.DataFrame, weekly: pd.DataFrame) -> None:
 
 
 def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")  # "→" and "°C" on a cp1252 Windows console
     CHARTS_DIR.mkdir(exist_ok=True)
     daily = pd.read_csv(RESULTS_DIR / "04_daily_series.csv")
     weekly = pd.read_csv(RESULTS_DIR / "03_weekly_trend.csv")

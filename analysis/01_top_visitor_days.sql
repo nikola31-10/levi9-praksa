@@ -1,6 +1,8 @@
 -- DP-11 Q1: Which days had the most visitors, and what was the pollution on those days?
 -- Top 10 days by estimated tourists, with the pollution and weather of that day and the
 -- 48-day averages next to them for comparison.
+-- Ties: RANK() gives tied days the same rank; ORDER BY ... d.date makes the LIMIT 10 cut deterministic
+-- (there is no tie at rank 10 in the current data).
 WITH period AS (
     SELECT
         COUNT(*) AS period_days,

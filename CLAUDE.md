@@ -70,7 +70,7 @@ than 25 min on both async hops (rule `RetryPolicy` + Lambda `EventInvokeConfig`)
 - `analysis/` — DP-11 read-only analysis of `dp_nikola.city_daily`: `NN_*.sql` (`00` data check, `01`–`03` the
   three questions, `04` daily chart data), `run_queries.py` (runs the SQL in Athena with the result location
   `s3://<bucket>/athena-results/` resolved from the stack output at runtime — never commit the bucket name;
-  `--verify` recomputes every answer in pandas), `make_charts.py` (CSV → `charts/*.png`, no AWS), `results/*.csv`
+  `--verify` recomputes every column of every query in pandas and writes the CSVs only if all match), `make_charts.py` (CSV → `charts/*.png`, no AWS), `results/*.csv`
   and the one-page `report.md`. `analysis/requirements.txt` adds `matplotlib` only. Pollution is constant in
   the Lviv feed, so the report says no pollution conclusion is possible.
 - `tests/` — tests for the code in `src/` (unit tests for pure functions, moto for S3/Secrets Manager/Glue);

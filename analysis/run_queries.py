@@ -6,8 +6,10 @@ is read from the ``NikolaDataLakeStack`` output ``DataLakeBucketName`` at runtim
 query, so the shared ``primary`` workgroup is never changed and nothing account-specific ends up
 in the repository.
 
-``--verify`` also loads the whole table and recomputes Q1–Q3 in pandas with its own weekday and
-week logic; every Athena number must match (floats within 1e-9, ``docs/data-profile.md`` §8).
+``--verify`` also loads the whole table and recomputes every column of every query in pandas with
+its own weekday and week logic; every value must match (floats within 1e-9, a NULL on one side only
+is a difference, ``docs/data-profile.md`` §8). With ``--verify`` the CSVs are written only if
+everything matches.
 
 Usage (AWS access through ``AWS_PROFILE``):
     python analysis/run_queries.py [--verify] [--rows 10]
@@ -19,6 +21,7 @@ from pathlib import Path
 
 import awswrangler as wr
 import boto3
+import numpy as np
 import pandas as pd
 
 REGION = "eu-north-1"
@@ -53,30 +56,65 @@ def run_query(sql: str, s3_output: str, session: boto3.Session) -> pd.DataFrame:
 
 
 def expected_results(table: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    """Recompute Q1–Q3 from the whole table in pandas, independently of the SQL."""
+    """Recompute every column of every query from the whole table, independently of the SQL."""
     df = table.copy()
     df["date"] = pd.to_datetime(df["date"])
+    df["day_type"] = df["date"].dt.day_of_week.map(lambda d: "weekend" if d >= 5 else "weekday")
+    df["week_start"] = (df["date"] - pd.to_timedelta(df["date"].dt.day_of_week, unit="D")).dt.date
+    df["incomplete"] = ~df["is_complete_day"].astype(bool)
 
-    top = df.sort_values(["tourists", "date"], ascending=[False, True]).head(10)
-    q1 = pd.DataFrame(
+    q0 = pd.DataFrame(
         {
-            "date": top["date"].dt.date.astype(str),
-            "weekday": top["date"].dt.day_name(),
-            "tourists": top["tourists"],
-            "pm25_avg": top["pm25_avg"],
-            "pm10_avg": top["pm10_avg"],
-            "period_days": len(df),
-            "period_avg_tourists": df["tourists"].mean(),
+            "days": [len(df)],
+            "distinct_dates": df["date"].nunique(),
+            "first_date": str(df["date"].min().date()),
+            "last_date": str(df["date"].max().date()),
+            "incomplete_days": df["incomplete"].sum(),
+            "null_pm25": df["pm25_avg"].isna().sum(),
+            "null_pm10": df["pm10_avg"].isna().sum(),
+            "null_tourists": df["tourists"].isna().sum(),
+            "null_temperature": df["temperature_avg"].isna().sum(),
+            "distinct_pm25_values": df["pm25_avg"].round(9).nunique(),
+            "distinct_pm10_values": df["pm10_avg"].round(9).nunique(),
+            "pm25_spread": df["pm25_avg"].max() - df["pm25_avg"].min(),
+            "pm10_spread": df["pm10_avg"].max() - df["pm10_avg"].min(),
+            "days_above_who": df["pm25_above_who"].astype(bool).sum(),
         }
     )
 
-    df["day_type"] = df["date"].dt.day_of_week.map(lambda d: "weekend" if d >= 5 else "weekday")
+    top = df.sort_values(["tourists", "date"], ascending=[False, True]).head(10)
+    q1 = top[
+        [
+            "tourists",
+            "pm25_avg",
+            "pm10_avg",
+            "pm25_above_who",
+            "temperature_avg",
+            "humidity_avg",
+            "wind_speed_avg",
+            "hours_measured",
+            "is_complete_day",
+        ]
+    ].copy()
+    q1.insert(0, "weekday", top["date"].dt.day_name())
+    q1.insert(0, "date", top["date"].dt.date.astype(str))
+    q1.insert(0, "visitor_rank", top["tourists"].rank(method="min", ascending=False).astype(int))
+    q1["period_days"] = len(df)
+    q1["period_avg_tourists"] = df["tourists"].mean()
+    q1["period_avg_pm25"] = df["pm25_avg"].mean()
+    q1["period_avg_pm10"] = df["pm10_avg"].mean()
+
     q2 = (
         df.groupby("day_type")
         .agg(
             days=("date", "size"),
+            incomplete_days=("incomplete", "sum"),
             avg_pm25=("pm25_avg", "mean"),
+            min_pm25=("pm25_avg", "min"),
+            max_pm25=("pm25_avg", "max"),
             avg_pm10=("pm10_avg", "mean"),
+            min_pm10=("pm10_avg", "min"),
+            max_pm10=("pm10_avg", "max"),
             days_above_who=("pm25_above_who", "sum"),
             avg_tourists=("tourists", "mean"),
             avg_temperature=("temperature_avg", "mean"),
@@ -84,34 +122,40 @@ def expected_results(table: pd.DataFrame) -> dict[str, pd.DataFrame]:
         .reset_index()
     )
 
-    df["week_start"] = (df["date"] - pd.to_timedelta(df["date"].dt.day_of_week, unit="D")).dt.date
     q3 = (
         df.groupby("week_start")
         .agg(
             days=("date", "size"),
+            first_date=("date", "min"),
+            last_date=("date", "max"),
             avg_tourists=("tourists", "mean"),
             total_tourists=("tourists", "sum"),
             avg_pm25=("pm25_avg", "mean"),
+            avg_pm10=("pm10_avg", "mean"),
             avg_temperature=("temperature_avg", "mean"),
             avg_humidity=("humidity_avg", "mean"),
             avg_wind_speed=("wind_speed_avg", "mean"),
         )
         .reset_index()
     )
-    q3["week_start"] = q3["week_start"].astype(str)
+    for column in ("week_start", "first_date", "last_date"):
+        q3[column] = pd.to_datetime(q3[column]).dt.date.astype(str)
 
     daily = df.sort_values("date")
-    q4 = pd.DataFrame(
-        {
-            "date": daily["date"].dt.date.astype(str),
-            "day_type": daily["day_type"],
-            "tourists": daily["tourists"],
-            "pm25_avg": daily["pm25_avg"],
-            "temperature_avg": daily["temperature_avg"],
-            "is_complete_day": daily["is_complete_day"],
-        }
-    )
+    q4 = daily[
+        [
+            "day_type",
+            "tourists",
+            "pm25_avg",
+            "pm10_avg",
+            "temperature_avg",
+            "hours_measured",
+            "is_complete_day",
+        ]
+    ].copy()
+    q4.insert(0, "date", daily["date"].dt.date.astype(str))
     return {
+        "00_data_check": q0,
         "01_top_visitor_days": q1,
         "02_weekend_vs_weekday": q2,
         "03_weekly_trend": q3,
@@ -120,7 +164,14 @@ def expected_results(table: pd.DataFrame) -> dict[str, pd.DataFrame]:
 
 
 def differences(name: str, athena: pd.DataFrame, expected: pd.DataFrame) -> list[str]:
-    """Compare every column of ``expected`` with the same Athena column, row by row."""
+    """Compare two results: same columns, same row count, then every value row by row.
+
+    Floats must match within ``TOLERANCE``; a NULL/NaN on one side only is a difference.
+    """
+    missing = sorted(set(expected.columns) - set(athena.columns))
+    extra = sorted(set(athena.columns) - set(expected.columns))
+    if missing or extra:
+        return [f"{name}: columns missing in Athena {missing}, not recomputed {extra}"]
     if len(athena) != len(expected):
         return [f"{name}: {len(athena)} rows in Athena, {len(expected)} recomputed"]
     found = []
@@ -129,7 +180,10 @@ def differences(name: str, athena: pd.DataFrame, expected: pd.DataFrame) -> list
         mine = expected[column].reset_index(drop=True)
         theirs = actual[column]
         if pd.api.types.is_float_dtype(mine) or pd.api.types.is_float_dtype(theirs):
-            bad = (mine.astype(float) - theirs.astype(float)).abs() > TOLERANCE
+            same = np.isclose(
+                mine.astype(float), theirs.astype(float), rtol=0, atol=TOLERANCE, equal_nan=True
+            )
+            bad = pd.Series(~same)
         else:
             bad = mine.astype(str) != theirs.astype(str)
         found += [
@@ -141,35 +195,43 @@ def differences(name: str, athena: pd.DataFrame, expected: pd.DataFrame) -> list
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--verify", action="store_true", help="recompute Q1–Q3 in pandas and compare"
+        "--verify",
+        action="store_true",
+        help="recompute every query in pandas; save the CSVs only if everything matches",
     )
     parser.add_argument("--rows", type=int, default=10, help="sample rows printed per query")
     args = parser.parse_args()
 
     session = boto3.Session(region_name=REGION)
     s3_output = f"s3://{data_lake_bucket(session)}/{RESULTS_PREFIX}"
-    RESULTS_DIR.mkdir(exist_ok=True)
     pd.set_option("display.width", 200)
     pd.set_option("display.max_columns", 30)
 
     results = {}
     for sql_file in sorted(ANALYSIS_DIR.glob("[0-9][0-9]_*.sql")):
         result = run_query(sql_file.read_text(encoding="utf-8"), s3_output, session)
-        result.to_csv(RESULTS_DIR / f"{sql_file.stem}.csv", index=False)
         results[sql_file.stem] = result
         print(f"\n=== {sql_file.name}: {len(result)} rows (first {args.rows}) ===")
         print(result.head(args.rows).to_string(index=False))
 
-    if not args.verify:
-        return 0
-    table = run_query(f"SELECT * FROM {TABLE}", s3_output, session)
-    problems = []
-    for name, expected in expected_results(table).items():
-        problems += differences(name, results[name], expected)
-    print(f"\n=== verify: {len(table)} rows recomputed in pandas ===")
-    ok = "OK: every Athena number matches the pandas recomputation"
-    print("\n".join(problems) if problems else ok)
-    return 1 if problems else 0
+    if args.verify:
+        table = run_query(f"SELECT * FROM {TABLE}", s3_output, session)
+        expected = expected_results(table)
+        problems = [f"no pandas recomputation for {name}" for name in results.keys() - expected]
+        for name, frame in expected.items():
+            problems += differences(name, results[name], frame)
+        print(f"\n=== verify: {len(results)} queries recomputed from {len(table)} rows ===")
+        if problems:
+            print("\n".join(problems))
+            print("Results NOT saved: fix the differences first.")
+            return 1
+        print("OK: every column of every query matches the pandas recomputation")
+
+    RESULTS_DIR.mkdir(exist_ok=True)
+    for name, result in results.items():
+        result.to_csv(RESULTS_DIR / f"{name}.csv", index=False)
+    print(f"Saved {len(results)} result files to {RESULTS_DIR.relative_to(ANALYSIS_DIR.parent)}")
+    return 0
 
 
 if __name__ == "__main__":
