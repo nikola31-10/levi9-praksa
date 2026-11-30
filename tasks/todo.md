@@ -5,7 +5,7 @@
 - [x] 2. SQL `00`–`03` + `run_queries.py --verify`, run in Athena, results saved — verify OK (48 rows recomputed, 0 differences); ruff clean, pytest 342 passed (`DP-11: Add Athena queries for the analysis`)
 - [x] Checkpoint A: sample rows + verify output shown to the user, checked by hand (approved)
 - [x] 3. Three charts with `make_charts.py` (`DP-11: Add analysis charts`) — plus `04_daily_series.sql` (chart data, included in `--verify`)
-- [ ] 4. One-page `analysis/report.md` (`DP-11: Add analysis report`)
+- [x] 4. One-page `analysis/report.md` (`DP-11: Add analysis report`) — numbers cross-checked against `results/*.csv` and the `make_charts.py` output
 - [ ] Checkpoint B: report reviewed with the user
 - [ ] 5. Docs: `README.md` / `CLAUDE.md` (`DP-11: Update docs after analysis`)
 - [ ] 6. `/agent-skills:review` + report in `tasks/DP-11.md`; PR only after the user's go-ahead
