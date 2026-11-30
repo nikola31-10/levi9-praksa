@@ -64,12 +64,13 @@ The whole pipeline runs by itself, every day, without anyone invoking it, and it
 - [x] Test from zero (with confirmation): `cdk destroy` and `cdk deploy` succeed, `cdk diff` touched only our
       resources, the secret still exists; after the manual run Athena `SELECT * FROM dp_nikola.city_daily ORDER
       BY date` → 48 rows, one per date.
-- [ ] The schedule runs on its own at least once after the deploy (CloudWatch logs of all four Lambdas at
-      06:00 / 06:30 / 07:00 UTC, no errors; gold still 48 rows). *(First scheduled run: 2026-11-28.)*
+- [x] The schedule runs on its own at least once after the deploy (CloudWatch logs of all four Lambdas at
+      06:00 / 06:30 / 07:00 UTC, no errors; gold still 48 rows). *(Checked in DP-10 on 2026-11-30: three
+      scheduled runs, 2026-11-28 / 29 / 30, every one complete — see Result.)*
 - [x] `README.md` (English, Mermaid data-flow diagram, deploy/run/destroy from zero) and one ADR in `docs/adr/`.
 - [x] `ruff check`, `ruff format --check` and `pytest` pass.
-- [ ] Commit messages are `DP-9: ...`; the PR to `develop` is open with the review report and the
-      control-question answer.
+- [x] Commit messages are `DP-9: ...`; the PR to `develop` is open with the review report and the
+      control-question answer. *(PR #9, merged into `develop` after the mentor's approval.)*
 
 ## Git and skills
 
@@ -141,3 +142,9 @@ The whole pipeline runs by itself, every day, without anyone invoking it, and it
   slash, sorting, empty listing, `date` key check) and 3/3 CDK mutants (`s3:prefix` condition, target
   `RetryPolicy`, tourist target) are caught by the tests. After the fixes: `ruff` clean, `pytest` 342 passed,
   `cdk synth` OK.
+- **Scheduled runs (checked 2026-11-30, in DP-10):** CloudWatch Logs Insights over the four log groups from
+  2026-11-28 00:00 UTC: every day (28, 29, 30 Nov) one invocation per Lambda at the planned time — tourist
+  catch-up and bronze ingest at 06:00 (≈5 s / ≈9–10 s, nothing new to copy or fetch), silver at 06:30 (≈77 s;
+  1 031 / 1 031 / 240 rows, only `duplicate` drops, 0 rejected files), gold at 07:00 (≈10 s; `gold_summary`
+  48 rows, 48 dates, 45 complete days). 0 log lines with `WARNING`, `ERROR`, `Traceback` or `timed out`.
+  Athena: `dp_nikola.city_daily` → 48 rows, 48 distinct dates, 2022-03-30 – 2022-05-16.
