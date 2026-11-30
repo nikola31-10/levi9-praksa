@@ -1,0 +1,2 @@
+days,distinct_dates,first_date,last_date,incomplete_days,null_pm25,null_pm10,null_tourists,null_temperature,distinct_pm25_values,distinct_pm10_values,pm25_spread,pm10_spread,days_above_who
+48,48,2022-03-30,2022-05-16,3,0,0,0,0,1,1,1.0658141036401503e-14,7.105427357601002e-15,48
