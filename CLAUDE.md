@@ -67,6 +67,12 @@ than 25 min on both async hops (rule `RetryPolicy` + Lambda `EventInvokeConfig`)
     line (counts only) and writes one unpartitioned Parquet dataset with
     `wr.s3.to_parquet(dataset=True, mode="overwrite", database="dp_nikola", table="city_daily",
     dtype=GOLD_SCHEMA)`. Same pandas layer; `src/gold_transform` is on the pytest path as well.
+- `analysis/` — DP-11 read-only analysis of `dp_nikola.city_daily`: `NN_*.sql` (`00` data check, `01`–`03` the
+  three questions, `04` daily chart data), `run_queries.py` (runs the SQL in Athena with the result location
+  `s3://<bucket>/athena-results/` resolved from the stack output at runtime — never commit the bucket name;
+  `--verify` recomputes every answer in pandas), `make_charts.py` (CSV → `charts/*.png`, no AWS), `results/*.csv`
+  and the one-page `report.md`. `analysis/requirements.txt` adds `matplotlib` only. Pollution is constant in
+  the Lviv feed, so the report says no pollution conclusion is possible.
 - `tests/` — tests for the code in `src/` (unit tests for pure functions, moto for S3/Secrets Manager/Glue);
   `tests/conftest.py` has the `scheduled_event` fixture (what an EventBridge rule sends), used by the handler
   tests of all four Lambdas.
@@ -115,6 +121,9 @@ aws lambda invoke --function-name <SilverTransformFunctionName> --cli-read-timeo
 # Gold: run after silver (~10–15 s, idempotent); check in Athena: SELECT * FROM dp_nikola.city_daily ORDER BY date
 # (48 rows). Summary: CloudWatch Logs Insights on GoldTransformLogs, filter event = "gold_summary"
 aws lambda invoke --function-name <GoldTransformFunctionName> --cli-read-timeout 0 out.json
+# Analysis (DP-11): rerun the queries (+ pandas cross-check), then the charts (pip install -r analysis/requirements.txt)
+python analysis/run_queries.py --verify
+python analysis/make_charts.py
 # After a fresh deploy the bucket name changes: pass the Athena result location per query
 # (--result-configuration OutputLocation=s3://<DataLakeBucketName>/athena-results/); never change the shared
 # primary workgroup. Daily runs: list the rules with aws events list-rules --name-prefix NikolaDataLakeStack

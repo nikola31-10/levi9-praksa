@@ -191,6 +191,22 @@ Send Athena results to our bucket (`s3://<DataLakeBucketName>/athena-results/`) 
 `event = "silver_quality"`; only the drop reason `duplicate` is expected) and `GoldTransformLogs`
 (`event = "gold_summary"`).
 
+### 5. Analysis (DP-11)
+
+The analysis of the gold table — three questions for a non-technical reader, answered in the one-page
+[`analysis/report.md`](analysis/report.md) — is reproducible:
+
+```powershell
+$env:AWS_PROFILE = "nikola"
+pip install -r analysis/requirements.txt       # matplotlib, once
+python analysis/run_queries.py --verify        # runs analysis/NN_*.sql in Athena -> analysis/results/*.csv
+python analysis/make_charts.py                 # results/*.csv -> analysis/charts/*.png (no AWS access)
+```
+
+`run_queries.py` reads the bucket name from the stack output `DataLakeBucketName` and passes
+`s3://<bucket>/athena-results/` per query, so the `primary` workgroup is not changed. `--verify` recomputes every
+answer in pandas from the whole table and fails on any difference.
+
 ## Delete everything
 
 ```powershell
@@ -218,6 +234,8 @@ tests/                         unit tests (moto for S3, Secrets Manager, Glue)
 infra/                         CDK app: infra/data_lake_stack.py, tests in infra/tests/unit/
 docs/data-profile.md           sources, schemas, quality rules, gold metric definitions
 docs/adr/                      architecture decision records
+analysis/                      DP-11: Athena SQL (NN_*.sql), run_queries.py, make_charts.py,
+                               results/*.csv, charts/*.png and the one-page report.md
 tasks/                         ticket specs (DP-<n>.md), current plan and todo
 ```
 
