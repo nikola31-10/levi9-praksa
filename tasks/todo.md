@@ -1,4 +1,18 @@
-# DP-10 todo (spec in `tasks/DP-10.md`)
+# DP-11 todo (spec in `tasks/DP-11.md`, plan in `tasks/plan.md`)
+
+- [x] 0. Branch `feature/DP-11-analiza` from an up-to-date `develop` (DP-10 merged as PR #10); spec + tick DP-10 (`DP-11: Add DP-11 task spec`)
+- [x] 1. Plan + todo (`DP-11: Add DP-11 plan`)
+- [ ] 2. SQL `00`–`03` + `run_queries.py --verify`, run in Athena, results saved (`DP-11: Add Athena queries for the analysis`)
+- [ ] Checkpoint A: sample rows + verify output shown to the user, checked by hand
+- [ ] 3. Three charts with `make_charts.py` (`DP-11: Add analysis charts`)
+- [ ] 4. One-page `analysis/report.md` (`DP-11: Add analysis report`)
+- [ ] Checkpoint B: report reviewed with the user
+- [ ] 5. Docs: `README.md` / `CLAUDE.md` (`DP-11: Update docs after analysis`)
+- [ ] 6. `/agent-skills:review` + report in `tasks/DP-11.md`; PR only after the user's go-ahead
+
+---
+
+# DP-10 todo (archive)
 
 - [x] 1. Branch `feature/DP-10-code-simplify` from an up-to-date `develop` (DP-9 merged as PR #9)
 - [x] 2. Close DP-9 leftovers: scheduled runs 2026-11-28 / 29 / 30 checked in CloudWatch (no warnings/errors), Athena `dp_nikola.city_daily` 48 rows; PR item ticked
