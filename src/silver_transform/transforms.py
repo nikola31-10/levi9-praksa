@@ -7,8 +7,8 @@ Data quality (DP-7): `to_silver` drops rows with empty, non-numeric or out-of-ra
 removes duplicate deliveries, and reports every dropped row by reason. Contract problems (an
 unknown or completely missing column) still raise: they mean the source changed, not one bad row.
 
-Layout: the configuration (bronze input, silver schemas, value ranges, time and partition) comes
-first, then the functions in the order `to_silver` uses them.
+Layout: the configuration (bronze input, silver schemas and units, value ranges, time and
+partition) comes first, then the functions, roughly in pipeline order.
 """
 
 import re
@@ -30,7 +30,7 @@ _NULL_TEXT = "None"
 # time_date is a fixed UTC+2 wall clock, not Lviv time; silver derives time from time_nano only.
 _DROPPED_COLUMNS = {"time_date"}
 
-# --- Silver schema ---------------------------------------------------------------------------
+# --- Silver schema and units -----------------------------------------------------------------
 
 # One entry per column: (bronze column, silver column, kind). The order is the output order.
 # Kinds: "str" text, "int" int64, "float" float64, "kmh" float64 converted from m/s.

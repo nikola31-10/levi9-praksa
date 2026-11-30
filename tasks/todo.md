@@ -3,8 +3,8 @@
 - [x] 1. Branch `feature/DP-10-code-simplify` from an up-to-date `develop` (DP-9 merged as PR #9)
 - [x] 2. Close DP-9 leftovers: scheduled runs 2026-11-28 / 29 / 30 checked in CloudWatch (no warnings/errors), Athena `dp_nikola.city_daily` 48 rows; PR item ticked
 - [x] 3. Spec + tick DP-9 (`DP-10: Add DP-10 spec`)
-- [ ] 4. `code-simplification` on `src/silver_transform/transforms.py`; ruff, pytest, `cdk synth` (`DP-10: Simplify transforms without behavior changes`)
-- [ ] 5. `/agent-skills:review` + report in `tasks/DP-10.md`, push, PR to `develop` with the control-question answer
+- [x] 4. `code-simplification` on `src/silver_transform/transforms.py`; ruff, pytest (342 passed), `cdk synth`, golden comparison 78 cases / 0 differences (`DP-10: Simplify transforms without behavior changes`)
+- [ ] 5. `/agent-skills:review` + report in `tasks/DP-10.md`, push, PR to `develop` with the control-question answer — review approve (2 docstring nits fixed), branch pushed; PR open pending
 
 ---
 
