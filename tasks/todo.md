@@ -3,8 +3,8 @@
 - [x] 0. Branch `feature/DP-11-analiza` from an up-to-date `develop` (DP-10 merged as PR #10); spec + tick DP-10 (`DP-11: Add DP-11 task spec`)
 - [x] 1. Plan + todo (`DP-11: Add DP-11 plan`)
 - [x] 2. SQL `00`–`03` + `run_queries.py --verify`, run in Athena, results saved — verify OK (48 rows recomputed, 0 differences); ruff clean, pytest 342 passed (`DP-11: Add Athena queries for the analysis`)
-- [ ] Checkpoint A: sample rows + verify output shown to the user, checked by hand
-- [ ] 3. Three charts with `make_charts.py` (`DP-11: Add analysis charts`)
+- [x] Checkpoint A: sample rows + verify output shown to the user, checked by hand (approved)
+- [x] 3. Three charts with `make_charts.py` (`DP-11: Add analysis charts`) — plus `04_daily_series.sql` (chart data, included in `--verify`)
 - [ ] 4. One-page `analysis/report.md` (`DP-11: Add analysis report`)
 - [ ] Checkpoint B: report reviewed with the user
 - [ ] 5. Docs: `README.md` / `CLAUDE.md` (`DP-11: Update docs after analysis`)

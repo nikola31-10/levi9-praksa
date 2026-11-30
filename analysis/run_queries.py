@@ -99,7 +99,24 @@ def expected_results(table: pd.DataFrame) -> dict[str, pd.DataFrame]:
         .reset_index()
     )
     q3["week_start"] = q3["week_start"].astype(str)
-    return {"01_top_visitor_days": q1, "02_weekend_vs_weekday": q2, "03_weekly_trend": q3}
+
+    daily = df.sort_values("date")
+    q4 = pd.DataFrame(
+        {
+            "date": daily["date"].dt.date.astype(str),
+            "day_type": daily["day_type"],
+            "tourists": daily["tourists"],
+            "pm25_avg": daily["pm25_avg"],
+            "temperature_avg": daily["temperature_avg"],
+            "is_complete_day": daily["is_complete_day"],
+        }
+    )
+    return {
+        "01_top_visitor_days": q1,
+        "02_weekend_vs_weekday": q2,
+        "03_weekly_trend": q3,
+        "04_daily_series": q4,
+    }
 
 
 def differences(name: str, athena: pd.DataFrame, expected: pd.DataFrame) -> list[str]:
