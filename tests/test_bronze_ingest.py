@@ -113,7 +113,8 @@ def test_copies_more_than_one_listing_page(s3):
     assert len(ingest.list_keys(s3, TARGET, f"{BRONZE}/pollution/")) == total
 
 
-def test_handler_reads_config_from_environment(s3, monkeypatch):
+def test_handler_reads_config_from_environment(s3, monkeypatch, scheduled_event):
+    # Started by the daily EventBridge rule: the handler ignores the event.
     _put(s3, SOURCE, _key("pollution", 1), b"x")
     _put(s3, SOURCE, _key("weather", 1), b"x")
     monkeypatch.setenv("SOURCE_BUCKET", SOURCE)
@@ -122,7 +123,7 @@ def test_handler_reads_config_from_environment(s3, monkeypatch):
     monkeypatch.setenv("SOURCE_FOLDERS", "pollution, weather")
     monkeypatch.setenv("BRONZE_PREFIX", BRONZE)
 
-    summary = ingest.handler({}, None)
+    summary = ingest.handler(scheduled_event, None)
 
     assert summary == {folder: {"copied": 1, "skipped": 0} for folder in FOLDERS}
 

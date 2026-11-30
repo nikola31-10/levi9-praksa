@@ -1,11 +1,16 @@
-"""Fetch the Tourist estimation API response for one date and store it in the bronze layer.
+"""Fetch Tourist estimation API responses and store them in the bronze layer.
 
-Event:          {"date": "YYYY-MM-DD", "overwrite": false}
+Events:
+    {"date": "YYYY-MM-DD", "overwrite": false}   one date (manual call, backfill script)
+    any object without "date"                   catch-up (e.g. the daily EventBridge scheduled
+                                                event): every pollution day of the city in the
+                                                source bucket that has no tourist file yet
 Bronze layout:  s3://<TARGET_BUCKET>/<BRONZE_PREFIX>/tourist/<YYYY-MM-DD>.json
 
 The response body is stored unchanged (all cities) after a sanity check that it is the JSON answer
-for the requested date. A file that already exists is skipped unless "overwrite" is true, so
-repeated runs (e.g. a backfill) are safe.
+for the requested date. A file that already exists is skipped unless "overwrite" is true (single
+date only), so repeated runs are safe. In catch-up mode a date whose API call fails does not stop
+the others; the run fails at the end, listing the failed dates.
 
 The API bearer token is read from Secrets Manager at runtime. It is never logged and never stored
 in an environment variable.
@@ -15,6 +20,8 @@ Configuration comes from environment variables (set by the CDK stack):
     BRONZE_PREFIX        bronze layer prefix, e.g. "bronze"
     TOURIST_API_URL      Tourist estimation API endpoint
     TOURIST_SECRET_NAME  Secrets Manager secret holding the token (the name is not a secret)
+    SOURCE_BUCKET        bucket with the raw data (catch-up only; listed, never read or written)
+    CITY_LOCATION        location folder of the city (catch-up only)
 """
 
 import http.client
@@ -66,15 +73,22 @@ def parse_date(value) -> str:
     return value
 
 
-def parse_event(event) -> tuple[str, bool]:
-    """Return (date, overwrite) from {"date": "YYYY-MM-DD", "overwrite": bool}; else ValueError."""
+def parse_event(event) -> tuple[str | None, bool]:
+    """Return (date, overwrite); date is None (catch-up) when the event has no "date" key.
+
+    A "date" key with an invalid value still raises ValueError, as does "overwrite" without a date.
+    """
     if not isinstance(event, dict):
         raise ValueError('event must be a JSON object like {"date": "YYYY-MM-DD"}')
     overwrite = event.get("overwrite", False)
     # Strict bool: a string such as "false" must not turn overwriting on.
     if not isinstance(overwrite, bool):
         raise ValueError("overwrite must be true or false")
-    return parse_date(event.get("date")), overwrite
+    if "date" not in event:
+        if overwrite:
+            raise ValueError("overwrite needs a date; catch-up never overwrites")
+        return None, False
+    return parse_date(event["date"]), overwrite
 
 
 def get_token(secrets, secret_id: str) -> str:
@@ -156,23 +170,102 @@ def ingest_date(
         logger.info("%s: skipped, %s already exists", date, key)
         return {"date": date, "key": key, "status": "skipped"}
 
+    _fetch_and_store(
+        s3, date=date, key=key, bucket=bucket, url=url, token=get_token(secrets, secret_id)
+    )
+    return {"date": date, "key": key, "status": "written"}
+
+
+def _fetch_and_store(s3, *, date: str, key: str, bucket: str, url: str, token: str) -> None:
     logger.info("%s: fetching tourist estimate", date)
-    body = fetch_estimate(date, get_token(secrets, secret_id), url=url)
+    body = fetch_estimate(date, token, url=url)
     validate(body, date)
     s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json")
     logger.info("%s: written to %s", date, key)
-    return {"date": date, "key": key, "status": "written"}
+
+
+def source_dates(s3, source_bucket: str, location: str) -> list[str]:
+    """Unique YYYY-MM-DD dates of the day folders under pollution/<location>/ of the source."""
+    # Trailing slash: must not match other locations that start with the same text.
+    prefix = f"pollution/{location}/"
+    paginator = s3.get_paginator("list_objects_v2")
+    folders = {
+        common["Prefix"][len(prefix) :].rstrip("/")
+        for page in paginator.paginate(Bucket=source_bucket, Prefix=prefix, Delimiter="/")
+        for common in page.get("CommonPrefixes", [])
+    }
+    # DD-MM-YYYY sorts wrongly as text; strptime raises ValueError for any other folder name.
+    return sorted(datetime.strptime(f, "%d-%m-%Y").date().isoformat() for f in folders)
+
+
+def catch_up(
+    s3,
+    secrets,
+    *,
+    source_bucket: str,
+    location: str,
+    bucket: str,
+    bronze_prefix: str,
+    url: str,
+    secret_id: str,
+) -> dict:
+    """Fetch every source pollution date that has no bronze tourist file yet.
+
+    The dates come from the source bucket, not from bronze/pollution/, because the bronze ingest
+    starts at the same time and may not have copied them yet. A failing date does not stop the
+    others; the run raises at the end so the failure is visible (and a retry fetches only what is
+    still missing).
+    """
+    dates = source_dates(s3, source_bucket, location)
+    if not dates:
+        raise ValueError(f"no pollution dates under s3://{source_bucket}/pollution/{location}/")
+
+    token = None  # read once, and only if something is missing
+    written, failed, skipped = [], [], 0
+    for date in dates:
+        key = f"{bronze_prefix}/tourist/{date}.json"
+        if _exists(s3, bucket, key):
+            skipped += 1
+            continue
+        token = token or get_token(secrets, secret_id)
+        try:
+            _fetch_and_store(s3, date=date, key=key, bucket=bucket, url=url, token=token)
+        except TouristApiError as err:
+            logger.error("%s: %s", date, err)
+            failed.append(f"{date}: {err}")
+            continue
+        written.append(date)
+
+    logger.info(
+        "catch-up: dates=%d written=%d skipped=%d failed=%d",
+        len(dates),
+        len(written),
+        skipped,
+        len(failed),
+    )
+    if failed:
+        raise TouristApiError(
+            f"tourist catch-up failed for {len(failed)} of {len(dates)} dates: " + "; ".join(failed)
+        )
+    return {"dates": len(dates), "written": written, "skipped": skipped, "failed": failed}
 
 
 def handler(event, context):
     date, overwrite = parse_event(event)
-    return ingest_date(
-        boto3.client("s3"),
-        boto3.client("secretsmanager"),
-        date=date,
-        bucket=os.environ["TARGET_BUCKET"],
-        bronze_prefix=os.environ["BRONZE_PREFIX"],
-        url=os.environ["TOURIST_API_URL"],
-        secret_id=os.environ["TOURIST_SECRET_NAME"],
-        overwrite=overwrite,
-    )
+    s3 = boto3.client("s3")
+    secrets = boto3.client("secretsmanager")
+    config = {
+        "bucket": os.environ["TARGET_BUCKET"],
+        "bronze_prefix": os.environ["BRONZE_PREFIX"],
+        "url": os.environ["TOURIST_API_URL"],
+        "secret_id": os.environ["TOURIST_SECRET_NAME"],
+    }
+    if date is None:
+        return catch_up(
+            s3,
+            secrets,
+            source_bucket=os.environ["SOURCE_BUCKET"],
+            location=os.environ["CITY_LOCATION"],
+            **config,
+        )
+    return ingest_date(s3, secrets, date=date, overwrite=overwrite, **config)

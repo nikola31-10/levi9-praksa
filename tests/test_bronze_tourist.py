@@ -313,19 +313,6 @@ def test_handler_without_config_fails(aws, monkeypatch):
         tourist.handler({"date": DATE}, None)
 
 
-def test_handler_without_date_fails(aws, monkeypatch):
-    monkeypatch.setenv("TARGET_BUCKET", BUCKET)
-    monkeypatch.setenv("BRONZE_PREFIX", BRONZE)
-    monkeypatch.setenv("TOURIST_API_URL", URL)
-    monkeypatch.setenv("TOURIST_SECRET_NAME", SECRET_ID)
-    api = _install(monkeypatch, FakeApi())
-
-    with pytest.raises(ValueError):
-        tourist.handler({}, None)
-
-    assert api.requests == []
-
-
 # --- Error body and dropped connection ---
 
 
@@ -388,8 +375,26 @@ def _set_env(monkeypatch) -> None:
 
 @pytest.mark.parametrize(
     "event",
-    [DATE, [DATE], None, {"date": DATE, "overwrite": "false"}, {"date": DATE, "overwrite": 1}],
-    ids=["bare-string", "list", "none", "overwrite-string", "overwrite-int"],
+    [
+        DATE,
+        [DATE],
+        None,
+        {"date": DATE, "overwrite": "false"},
+        {"date": DATE, "overwrite": 1},
+        {"date": None},
+        {"date": ""},
+        {"overwrite": True},  # catch-up never overwrites: re-fetching every date needs a date
+    ],
+    ids=[
+        "bare-string",
+        "list",
+        "none",
+        "overwrite-string",
+        "overwrite-int",
+        "date-null",
+        "date-empty",
+        "overwrite-without-date",
+    ],
 )
 def test_malformed_event_fails_before_calling_api(aws, monkeypatch, event):
     _set_env(monkeypatch)
@@ -436,3 +441,138 @@ def test_denied_existence_check_is_an_error_not_a_missing_file(aws, monkeypatch)
         )
 
     assert api.requests == []
+
+
+# --- Catch-up mode: scheduled EventBridge event (no "date") ---
+
+SOURCE_BUCKET = "source-bucket"
+LOCATION = "1979 - Zelena 27, Lviv, Ukraine"
+
+
+@pytest.fixture
+def source(aws, monkeypatch):
+    """Source bucket with Lviv day folders (DD-MM-YYYY, unsorted) and a look-alike location."""
+    s3, _ = aws
+    s3.create_bucket(Bucket=SOURCE_BUCKET, CreateBucketConfiguration={"LocationConstraint": REGION})
+    for folder in ("02-04-2022", "31-03-2022", "01-04-2022"):
+        for hour in ("a", "b"):  # several files per day -> one date
+            s3.put_object(
+                Bucket=SOURCE_BUCKET, Key=f"pollution/{LOCATION}/{folder}/{hour}", Body=b""
+            )
+    # Must not be picked up: other location starting with the same text, other dataset.
+    s3.put_object(Bucket=SOURCE_BUCKET, Key=f"pollution/{LOCATION} 2/15-04-2022/x", Body=b"")
+    s3.put_object(Bucket=SOURCE_BUCKET, Key=f"weather/{LOCATION}/16-04-2022/x", Body=b"")
+    _set_env(monkeypatch)
+    monkeypatch.setenv("SOURCE_BUCKET", SOURCE_BUCKET)
+    monkeypatch.setenv("CITY_LOCATION", LOCATION)
+    return s3
+
+
+def _tourist_key(date: str) -> str:
+    return f"{BRONZE}/tourist/{date}.json"
+
+
+def test_source_dates_are_unique_chronological_and_only_our_location(source):
+    assert tourist.source_dates(source, SOURCE_BUCKET, LOCATION) == [
+        "2022-03-31",
+        "2022-04-01",
+        "2022-04-02",
+    ]
+
+
+@pytest.mark.parametrize("eventbridge", [True, False], ids=["eventbridge", "empty"])
+def test_event_without_date_fetches_only_missing_dates(
+    source, monkeypatch, scheduled_event, eventbridge
+):
+    event = scheduled_event if eventbridge else {}
+    source.put_object(Bucket=BUCKET, Key=_tourist_key("2022-04-01"), Body=b"old")
+    api = _install(monkeypatch, FakeApi(_body("2022-03-31"), _body("2022-04-02")))
+
+    result = tourist.handler(event, None)
+
+    assert result == {
+        "dates": 3,
+        "written": ["2022-03-31", "2022-04-02"],
+        "skipped": 1,
+        "failed": [],
+    }
+    assert [
+        urllib.parse.parse_qs(urllib.parse.urlsplit(r.full_url).query)["date"] for r in api.requests
+    ] == [
+        ["2022-03-31"],
+        ["2022-04-02"],
+    ]
+    get = source.get_object
+    assert get(Bucket=BUCKET, Key=_tourist_key("2022-03-31"))["Body"].read() == _body("2022-03-31")
+    assert get(Bucket=BUCKET, Key=_tourist_key("2022-04-02"))["Body"].read() == _body("2022-04-02")
+    assert get(Bucket=BUCKET, Key=_tourist_key("2022-04-01"))["Body"].read() == b"old"
+
+
+def test_catch_up_with_nothing_missing_does_not_read_the_token(
+    source, monkeypatch, scheduled_event
+):
+    for date in ("2022-03-31", "2022-04-01", "2022-04-02"):
+        source.put_object(Bucket=BUCKET, Key=_tourist_key(date), Body=b"old")
+    api = _install(monkeypatch, FakeApi())
+    monkeypatch.setattr(tourist, "get_token", lambda *a: pytest.fail("token must not be read"))
+
+    result = tourist.handler(scheduled_event, None)
+
+    assert result == {"dates": 3, "written": [], "skipped": 3, "failed": []}
+    assert api.requests == []
+
+
+def test_catch_up_reads_the_token_once(source, monkeypatch, scheduled_event):
+    calls = []
+    real_get_token = tourist.get_token
+    monkeypatch.setattr(tourist, "get_token", lambda *a: calls.append(a) or real_get_token(*a))
+    _install(monkeypatch, FakeApi(*(_body(d) for d in ("2022-03-31", "2022-04-01", "2022-04-02"))))
+
+    assert len(tourist.handler(scheduled_event, None)["written"]) == 3
+    assert len(calls) == 1
+
+
+def test_failing_date_does_not_stop_the_others_and_fails_the_run(
+    source, monkeypatch, sleeps, caplog, scheduled_event
+):
+    caplog.set_level("DEBUG")
+    _install(
+        monkeypatch,
+        FakeApi(
+            _body("2022-03-31"),
+            *[_unavailable() for _ in range(4)],  # 2022-04-01 gives up after 4 attempts
+            _body("2022-04-02"),
+        ),
+    )
+
+    with pytest.raises(tourist.TouristApiError) as exc:
+        tourist.handler(scheduled_event, None)
+
+    assert "2022-04-01" in str(exc.value)
+    assert "1 of 3" in str(exc.value)
+    keys = _keys(source)
+    assert _tourist_key("2022-03-31") in keys
+    assert _tourist_key("2022-04-02") in keys
+    assert _tourist_key("2022-04-01") not in keys
+    assert TOKEN not in _exception_texts(exc.value)
+    assert TOKEN not in caplog.text
+
+
+def test_catch_up_without_source_dates_fails(source, monkeypatch, scheduled_event):
+    monkeypatch.setenv("CITY_LOCATION", "9999 - Nowhere")
+    api = _install(monkeypatch, FakeApi())
+
+    with pytest.raises(ValueError, match="no pollution dates"):
+        tourist.handler(scheduled_event, None)
+
+    assert api.requests == []
+
+
+def test_date_event_does_not_need_source_config(aws, monkeypatch):
+    """Manual {"date": ...} calls (and the backfill script) work exactly as before."""
+    _set_env(monkeypatch)
+    monkeypatch.delenv("SOURCE_BUCKET", raising=False)
+    monkeypatch.delenv("CITY_LOCATION", raising=False)
+    _install(monkeypatch, FakeApi(_body()))
+
+    assert tourist.handler({"date": DATE}, None) == {"date": DATE, "key": KEY, "status": "written"}

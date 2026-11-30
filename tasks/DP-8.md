@@ -103,8 +103,8 @@ Glue database `dp_nikola`.
 - [x] Athena: `SELECT * FROM dp_nikola.city_daily ORDER BY date` returns 48 rows, one per date.
 - [x] Least-privilege IAM for the gold Lambda; `cdk diff` touches only our resources.
 - [x] `ruff check`, `ruff format --check` and `pytest` pass.
-- [ ] Commit messages are `DP-8: ...`; the PR to `develop` is open with the review report and the control-question answer.
-      *(Ticked in the first commit of the next ticket, once the PR is open.)*
+- [x] Commit messages are `DP-8: ...`; the PR to `develop` is open with the review report and the control-question answer.
+      *(PR #7, merged into `develop` after the mentor's approval.)*
 
 ## Decisions (confirmed before `/build`)
 
