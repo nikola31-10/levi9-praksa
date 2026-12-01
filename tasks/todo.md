@@ -8,7 +8,7 @@
 - [x] 4. One-page `analysis/report.md` (`DP-11: Add analysis report`) — numbers cross-checked against `results/*.csv` and the `make_charts.py` output
 - [x] Checkpoint B: report reviewed with the user (approved; condensed to 475 words to fit one page)
 - [x] 5. Docs: `README.md` / `CLAUDE.md` (`DP-11: Update docs after analysis`)
-- [ ] 6. `/agent-skills:review` + report in `tasks/DP-11.md`; PR only after the user's go-ahead — review: request changes (small), 3 Required fixed in `45554f8`; report recorded; branch pushed; PR waiting for the user
+- [x] 6. `/agent-skills:review` + report in `tasks/DP-11.md`; PR only after the user's go-ahead — review: request changes (small), 3 Required fixed in `45554f8`; report recorded; PR #11 merged
 
 ---
 
