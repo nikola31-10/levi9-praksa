@@ -133,7 +133,7 @@ def mae(actual: pd.Series, predicted: pd.Series) -> float:
     errors = np.asarray(actual, float) - np.asarray(predicted, float)
     if np.isnan(errors).any():
         raise ValueError("missing values in actual or predicted")
-    return float(np.mean(np.abs(np.asarray(actual, float) - np.asarray(predicted, float))))
+    return float(np.mean(np.abs(errors)))
 
 
 def compare(
@@ -149,6 +149,8 @@ def compare(
     """
     if np.isnan(baseline_mae) or np.isnan(model_mae):
         raise ValueError("MAE is NaN")
+    if actual is not None and actual.isna().any():
+        raise ValueError("missing values in actual")
     if actual is not None and actual.max() - actual.min() <= tolerance:
         return "not assessable (constant target)"
     if abs(baseline_mae - model_mae) <= tolerance:

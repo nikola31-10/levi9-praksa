@@ -265,3 +265,8 @@ def test_compare_with_a_constant_target_is_not_assessable():
 
 def test_compare_with_a_varying_target_gives_the_normal_verdict():
     assert compare(2.0, 1.0, actual=pd.Series([1.0, 5.0])) == "model better"
+
+
+def test_compare_rejects_missing_values_in_actual():
+    with pytest.raises(ValueError, match="missing values in actual"):
+        compare(1.0, 2.0, actual=pd.Series([28.43, np.nan]))

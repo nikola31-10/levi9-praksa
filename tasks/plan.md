@@ -64,7 +64,7 @@ tests/
 pyproject.toml       "analysis" added to the pytest pythonpath and to ruff's known-first-party
 ```
 
-Run: `jupyter nbconvert --to notebook --execute --inplace analysis/forecast.ipynb` (with `AWS_PROFILE`).
+Run: `python -m nbconvert --to notebook --execute --inplace analysis/forecast.ipynb` (with `AWS_PROFILE`).
 
 ## Tasks
 
