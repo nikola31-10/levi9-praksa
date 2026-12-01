@@ -1,4 +1,17 @@
-# DP-11 todo (spec in `tasks/DP-11.md`, plan in `tasks/plan.md`)
+# DP-12 todo (spec in `tasks/DP-12.md`, plan in `tasks/plan.md`)
+
+- [x] 0. Branch `feature/DP-12-prognoza` from an up-to-date `develop` (DP-11 merged as PR #11); spec + tick DP-11 (`DP-12: Add DP-12 task spec`)
+- [x] 1. Plan + todo (`DP-12: Add DP-12 plan`)
+- [ ] 2. `analysis/forecast.py` + `tests/test_forecast.py` — red → green
+- [ ] 3. `analysis/forecast.ipynb`: load, pairs, split, baseline, model, MAE table, sanity check, chart; outputs grepped for account data
+- [ ] Checkpoint A: MAE table shown to the user
+- [ ] 4. `doubt-driven-development` on "model vs baseline"; findings in the notebook and `tasks/DP-12.md`
+- [ ] 5. Conclusion + limitations in the notebook; docs (`README.md` / `CLAUDE.md`)
+- [ ] 6. ruff + pytest, `/agent-skills:review` with security-and-hardening, report in `tasks/DP-12.md`, push; no PR until the user reviews
+
+---
+
+# DP-11 todo (archive)
 
 - [x] 0. Branch `feature/DP-11-analiza` from an up-to-date `develop` (DP-10 merged as PR #10); spec + tick DP-10 (`DP-11: Add DP-11 task spec`)
 - [x] 1. Plan + todo (`DP-11: Add DP-11 plan`)
