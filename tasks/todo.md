@@ -1,4 +1,17 @@
-# DP-11 todo (spec in `tasks/DP-11.md`, plan in `tasks/plan.md`)
+# DP-12 todo (spec in `tasks/DP-12.md`, plan in `tasks/plan.md`)
+
+- [x] 0. Branch `feature/DP-12-prognoza` from an up-to-date `develop` (DP-11 merged as PR #11); spec + tick DP-11 (`DP-12: Add DP-12 task spec`)
+- [x] 1. Plan + todo (`DP-12: Add DP-12 plan`)
+- [x] 2. `analysis/forecast.py` + `tests/test_forecast.py` — red → green (`DP-12: Add forecast helpers for baseline and linear model`)
+- [x] 3. `analysis/forecast.ipynb`: load, pairs, split, baseline, model, MAE table, sanity check, chart; outputs grepped for account data (`DP-12: Add forecast notebook ...`)
+- [x] Checkpoint A: MAE table checked against the raw outputs (user asked for one continuous run; shown in the final summary)
+- [x] 4. `doubt-driven-development` on "model vs baseline" — 2 cycles, fixes in `6e0a92b`; findings in the notebook and `tasks/DP-12.md`
+- [x] 5. Conclusion + limitations in the notebook; docs (`README.md` / `CLAUDE.md`)
+- [x] 6. ruff + pytest, `/agent-skills:review` with security-and-hardening, report in `tasks/DP-12.md`, push; no PR until the user reviews — review approve, suggestions + nits fixed; branch pushed; PR waiting for the user
+
+---
+
+# DP-11 todo (archive)
 
 - [x] 0. Branch `feature/DP-11-analiza` from an up-to-date `develop` (DP-10 merged as PR #10); spec + tick DP-10 (`DP-11: Add DP-11 task spec`)
 - [x] 1. Plan + todo (`DP-11: Add DP-11 plan`)
@@ -8,7 +21,7 @@
 - [x] 4. One-page `analysis/report.md` (`DP-11: Add analysis report`) — numbers cross-checked against `results/*.csv` and the `make_charts.py` output
 - [x] Checkpoint B: report reviewed with the user (approved; condensed to 475 words to fit one page)
 - [x] 5. Docs: `README.md` / `CLAUDE.md` (`DP-11: Update docs after analysis`)
-- [ ] 6. `/agent-skills:review` + report in `tasks/DP-11.md`; PR only after the user's go-ahead — review: request changes (small), 3 Required fixed in `45554f8`; report recorded; branch pushed; PR waiting for the user
+- [x] 6. `/agent-skills:review` + report in `tasks/DP-11.md`; PR only after the user's go-ahead — review: request changes (small), 3 Required fixed in `45554f8`; report recorded; PR #11 merged
 
 ---
 

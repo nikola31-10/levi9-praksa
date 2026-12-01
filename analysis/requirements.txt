@@ -1,3 +1,5 @@
-# Extra dependency for analysis/make_charts.py. pandas, boto3 and awswrangler (used by
-# run_queries.py) come from infra/requirements-dev.txt, which pins them to the Lambda layer.
-matplotlib==3.11.2
+# Extra dependencies for the analysis scripts. pandas, numpy, boto3 and awswrangler come from
+# infra/requirements-dev.txt, which pins them to the Lambda layer.
+matplotlib==3.11.2   # make_charts.py and forecast.ipynb
+nbconvert==7.17.2    # execute forecast.ipynb headless (python -m nbconvert --execute)
+ipykernel==7.4.0     # the Python kernel nbconvert runs the notebook in
