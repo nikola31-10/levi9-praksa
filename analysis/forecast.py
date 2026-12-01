@@ -6,10 +6,15 @@ today's value of the target, today's tourists and temperature, a time index and 
 is a weekend (the calendar is known in advance). Tomorrow's tourists or weather are never used.
 
 The baseline predicts today's value. The model is ordinary least squares with an intercept,
-fitted on the training pairs only; features that are constant (within ``TOLERANCE``) or identical
-to an earlier feature in the training set are dropped and reported, instead of being hidden by
-the least-squares solver. ``compare`` calls a difference in MAE below ``TOLERANCE`` a tie: the
-gold PM values differ only by float noise (≈ 1e-14, ``docs/data-profile.md`` §4.1 and §8).
+fitted on the training pairs only; features that are constant (within ``TOLERANCE``) or a linear
+combination of earlier features in the training set are dropped and reported, so the fit never
+depends on how the solver splits weight between collinear columns.
+
+``compare`` calls a difference in MAE below ``TOLERANCE`` a tie, and a target that is constant in
+the evaluated rows "not assessable": the gold PM values differ only by float noise (≈ 1e-14, its
+exact value depends on how many hours were averaged; ``docs/data-profile.md`` §4.1 and §8).
+``TOLERANCE`` is absolute; that fits the units used here (µg/m³, people, °C), not a target measured
+in units of 1e-9 or smaller. Missing dates or values raise instead of producing a quiet NaN verdict.
 """
 
 from dataclasses import dataclass, field
@@ -35,6 +40,11 @@ def make_pairs(daily: pd.DataFrame, target: str) -> pd.DataFrame:
     into "tomorrow") or contain duplicates.
     """
     frame = daily.assign(date=pd.to_datetime(daily["date"])).sort_values("date")
+    if frame["date"].isna().any():
+        raise ValueError("missing date in the input")
+    for column in (target, "tourists", "temperature_avg"):
+        if frame[column].isna().any():
+            raise ValueError(f"missing values in {column}")
     steps = frame["date"].diff().dropna()
     if (steps != pd.Timedelta(days=1)).any():
         raise ValueError("dates must be consecutive days without duplicates")
@@ -88,15 +98,26 @@ def fit_linear(train: pd.DataFrame, features: list[str]) -> LinearModel:
         if column.max() - column.min() <= TOLERANCE:
             dropped[name] = "constant in train"
             continue
-        twin = next((u for u in used if np.allclose(column, train[u].astype(float))), None)
-        if twin is not None:
-            dropped[name] = f"same as {twin}"
+        if _depends_on(train, used, name):
+            dropped[name] = "linear combination of earlier features"
             continue
         used.append(name)
 
     design = np.column_stack([np.ones(len(train)), train[used].to_numpy(dtype=float)])
     solution, *_ = np.linalg.lstsq(design, train["y"].to_numpy(dtype=float), rcond=None)
     return LinearModel(used, float(solution[0]), [float(c) for c in solution[1:]], dropped)
+
+
+def _depends_on(train: pd.DataFrame, used: list[str], name: str) -> bool:
+    """True if ``name`` (plus an intercept) is a linear combination of the ``used`` columns.
+
+    Columns are centred (which absorbs the intercept) and scaled to unit spread first, so the rank
+    test does not depend on the units of a feature.
+    """
+    columns = train[[*used, name]].to_numpy(dtype=float)
+    centred = columns - columns.mean(axis=0)
+    scaled = centred / np.abs(centred).max(axis=0)
+    return np.linalg.matrix_rank(scaled) < len(used) + 1
 
 
 def predict_linear(model: LinearModel, frame: pd.DataFrame) -> pd.Series:
@@ -109,11 +130,27 @@ def mae(actual: pd.Series, predicted: pd.Series) -> float:
     """Mean absolute error."""
     if len(actual) != len(predicted):
         raise ValueError(f"length differs: {len(actual)} actual vs {len(predicted)} predicted")
+    errors = np.asarray(actual, float) - np.asarray(predicted, float)
+    if np.isnan(errors).any():
+        raise ValueError("missing values in actual or predicted")
     return float(np.mean(np.abs(np.asarray(actual, float) - np.asarray(predicted, float))))
 
 
-def compare(baseline_mae: float, model_mae: float, tolerance: float = TOLERANCE) -> str:
-    """Verdict on two MAEs; a difference within ``tolerance`` is a tie (float noise, not skill)."""
+def compare(
+    baseline_mae: float,
+    model_mae: float,
+    actual: pd.Series | None = None,
+    tolerance: float = TOLERANCE,
+) -> str:
+    """Verdict on two MAEs; a difference within ``tolerance`` is a tie (float noise, not skill).
+
+    With ``actual`` (the evaluated target values) a target whose spread is within ``tolerance`` is
+    "not assessable": there is nothing to forecast, so neither MAE says anything about skill.
+    """
+    if np.isnan(baseline_mae) or np.isnan(model_mae):
+        raise ValueError("MAE is NaN")
+    if actual is not None and actual.max() - actual.min() <= tolerance:
+        return "not assessable (constant target)"
     if abs(baseline_mae - model_mae) <= tolerance:
         return "tie"
     return "model better" if model_mae < baseline_mae else "baseline better"
