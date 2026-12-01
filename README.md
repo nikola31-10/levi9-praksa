@@ -198,7 +198,7 @@ The analysis of the gold table — three questions for a non-technical reader, a
 
 ```powershell
 $env:AWS_PROFILE = "nikola"
-pip install -r analysis/requirements.txt       # matplotlib, once
+pip install -r analysis/requirements.txt       # matplotlib, nbconvert, ipykernel, once
 python analysis/run_queries.py --verify        # runs analysis/NN_*.sql in Athena -> analysis/results/*.csv
 python analysis/make_charts.py                 # results/*.csv -> analysis/charts/*.png (no AWS access)
 ```
@@ -206,6 +206,19 @@ python analysis/make_charts.py                 # results/*.csv -> analysis/chart
 `run_queries.py` reads the bucket name from the stack output `DataLakeBucketName` and passes
 `s3://<bucket>/athena-results/` per query, so the `primary` workgroup is not changed. `--verify` recomputes every
 column of every query in pandas from the whole table and saves the CSVs only if everything matches.
+
+### 6. Forecast (DP-12)
+
+[`analysis/forecast.ipynb`](analysis/forecast.ipynb) tries to forecast tomorrow's PM2.5/PM10 from the gold table
+and compares a linear regression (time features + visitors) with the naive baseline *tomorrow = today* by MAE
+on the last 14 days. Result: **not assessable** — the Lviv pollution feed is constant, so both MAEs are zero up
+to float rounding and there is nothing to forecast (the notebook shows this, its doubt check and limitations).
+The logic is in `analysis/forecast.py` (unit-tested in `tests/test_forecast.py`). Rerun (read-only Athena query,
+same result location as above):
+
+```powershell
+python -m nbconvert --to notebook --execute --inplace analysis/forecast.ipynb
+```
 
 ## Delete everything
 
@@ -235,7 +248,8 @@ infra/                         CDK app: infra/data_lake_stack.py, tests in infra
 docs/data-profile.md           sources, schemas, quality rules, gold metric definitions
 docs/adr/                      architecture decision records
 analysis/                      DP-11: Athena SQL (NN_*.sql), run_queries.py, make_charts.py,
-                               results/*.csv, charts/*.png and the one-page report.md
+                               results/*.csv, charts/*.png and the one-page report.md;
+                               DP-12: forecast.ipynb + forecast.py (baseline vs linear model)
 tasks/                         ticket specs (DP-<n>.md), current plan and todo
 ```
 

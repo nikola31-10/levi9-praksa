@@ -2,11 +2,11 @@
 
 - [x] 0. Branch `feature/DP-12-prognoza` from an up-to-date `develop` (DP-11 merged as PR #11); spec + tick DP-11 (`DP-12: Add DP-12 task spec`)
 - [x] 1. Plan + todo (`DP-12: Add DP-12 plan`)
-- [ ] 2. `analysis/forecast.py` + `tests/test_forecast.py` — red → green
-- [ ] 3. `analysis/forecast.ipynb`: load, pairs, split, baseline, model, MAE table, sanity check, chart; outputs grepped for account data
-- [ ] Checkpoint A: MAE table shown to the user
-- [ ] 4. `doubt-driven-development` on "model vs baseline"; findings in the notebook and `tasks/DP-12.md`
-- [ ] 5. Conclusion + limitations in the notebook; docs (`README.md` / `CLAUDE.md`)
+- [x] 2. `analysis/forecast.py` + `tests/test_forecast.py` — red → green (`DP-12: Add forecast helpers for baseline and linear model`)
+- [x] 3. `analysis/forecast.ipynb`: load, pairs, split, baseline, model, MAE table, sanity check, chart; outputs grepped for account data (`DP-12: Add forecast notebook ...`)
+- [x] Checkpoint A: MAE table checked against the raw outputs (user asked for one continuous run; shown in the final summary)
+- [x] 4. `doubt-driven-development` on "model vs baseline" — 2 cycles, fixes in `6e0a92b`; findings in the notebook and `tasks/DP-12.md`
+- [x] 5. Conclusion + limitations in the notebook; docs (`README.md` / `CLAUDE.md`)
 - [ ] 6. ruff + pytest, `/agent-skills:review` with security-and-hardening, report in `tasks/DP-12.md`, push; no PR until the user reviews
 
 ---

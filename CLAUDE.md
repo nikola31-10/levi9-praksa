@@ -73,6 +73,11 @@ than 25 min on both async hops (rule `RetryPolicy` + Lambda `EventInvokeConfig`)
   `--verify` recomputes every column of every query in pandas and writes the CSVs only if all match), `make_charts.py` (CSV → `charts/*.png`, no AWS), `results/*.csv`
   and the one-page `report.md`. `analysis/requirements.txt` adds `matplotlib` only. Pollution is constant in
   the Lviv feed, so the report says no pollution conclusion is possible.
+  DP-12 forecast: `forecast.ipynb` (committed with outputs; never print the bucket) compares the naive baseline
+  *tomorrow = today* with an OLS model on day-*t* features for PM2.5/PM10 (last 14 pairs = test) — verdict
+  "not assessable (constant target)"; a tourist sanity check adds a *same day last week* baseline. Pure,
+  unit-tested logic in `forecast.py` (`analysis/` is on the pytest path); `analysis/requirements.txt` adds
+  `nbconvert`/`ipykernel` to execute it headless.
 - `tests/` — tests for the code in `src/` (unit tests for pure functions, moto for S3/Secrets Manager/Glue);
   `tests/conftest.py` has the `scheduled_event` fixture (what an EventBridge rule sends), used by the handler
   tests of all four Lambdas.
@@ -124,6 +129,8 @@ aws lambda invoke --function-name <GoldTransformFunctionName> --cli-read-timeout
 # Analysis (DP-11): rerun the queries (+ pandas cross-check), then the charts (pip install -r analysis/requirements.txt)
 python analysis/run_queries.py --verify
 python analysis/make_charts.py
+# Forecast (DP-12): execute the notebook in place (read-only Athena query), then grep it for the bucket name
+python -m nbconvert --to notebook --execute --inplace analysis/forecast.ipynb
 # After a fresh deploy the bucket name changes: pass the Athena result location per query
 # (--result-configuration OutputLocation=s3://<DataLakeBucketName>/athena-results/); never change the shared
 # primary workgroup. Daily runs: list the rules with aws events list-rules --name-prefix NikolaDataLakeStack
